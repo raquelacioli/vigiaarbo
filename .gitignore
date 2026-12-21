@@ -1,0 +1,16 @@
+# VigiaArbo: nada de bancos do SINAN nem contagens no Git
+dados/
+bancos/
+*.dbf
+*.DBF
+*.dbt
+*.DBT
+*.xls
+*.xlsx
+*.ods
+*.csv
+
+# Python
+__pycache__/
+.venv/
+.streamlit/secrets.toml

@@ -1,0 +1,573 @@
+"""
+VigiaArbo: Boletim Epidemiológico de Arboviroses do DS VII (Recife), em Streamlit.
+
+Projeto próprio, sem nenhuma ligação com o monitora-arbo. Roda só no computador local.
+Os bancos do SINAN são enviados pela área "Atualizar dados", processados numa pasta
+temporária e descartados; ficam salvas apenas as contagens em dados/, sem dados pessoais.
+
+Rodar (dentro da pasta vigiaarbo):
+    streamlit run app.py
+"""
+import json
+import sys
+import tempfile
+from datetime import date, timedelta
+from pathlib import Path
+
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+PASTA_APP = Path(__file__).resolve().parent
+sys.path.insert(0, str(PASTA_APP))
+import agregar as agr  # noqa: E402  (funções de leitura e agregação do SINAN, deste mesmo módulo)
+
+DADOS = PASTA_APP / "dados"
+ANOS_SERIE = 5
+GEOJSON_DS7 = PASTA_APP / "assets" / "ds7.geojson"   # contorno dos 13 bairros do DS VII
+
+# Nome de cada polígono do ds7.geojson, na ordem em que aparecem no arquivo (1 a 13).
+# Veja a imagem assets/poligonos_ds7_numerados.png e escreva o nome do bairro de cada número,
+# igual à lista BAIRROS_DSVII de agregar.py (maiúsculas, sem acento).
+BAIRROS_POLIGONOS = {
+    1: "PASSARINHO", 2: "BREJO DE BEBERIBE", 3: "ALTO JOSE BONIFACIO", 4: "BREJO DA GUABIRABA",
+    5: "VASCO DA GAMA", 6: "MORRO DA CONCEICAO", 7: "ALTO JOSE DO PINHO", 8: "MANGABEIRA",
+    9: "NOVA DESCOBERTA", 10: "CORREGO DO JENIPAPO", 11: "MACAXEIRA", 12: "GUABIRABA", 13: "PAU FERRO",
+}  # série padrão: 5 anos anteriores + o ano do boletim
+
+# ------------------------------------------------------------------ identidade visual
+NOME_APP = "VigiaArbo"
+TITULO = "Boletim Epidemiológico · Arboviroses"
+INSTITUICAO = "Vigilância Epidemiológica · Distrito Sanitário VII · Recife/PE"
+COR_PRIMARIA = "#0e3d7e"
+COR_AGRAVO = {"Dengue": "#257de0", "Chikungunya": "#f47230", "Zika": "#00b894"}
+COR_HISTORICO = "#bdbdbd"
+COR_FAIXA = "rgba(37,125,224,0.12)"
+COR_CLASSIF = {"Confirmado": "#257de0", "Inconclusivo": "#f2a600", "Em investigação": "#6a4ce2",
+               "Descartado": "#c8c8c8"}
+ESCALA_CALOR = ["#f5f9ff", "#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
+FAIXAS = ["< 1", "1 a 4", "5 a 9", "10 a 14", "15 a 19", "20 a 29", "30 a 39", "40 a 49",
+          "50 a 59", "60 a 69", "70 a 79", "80 ou mais"]
+
+st.set_page_config(page_title="VigiaArbo · Boletim de Arboviroses · DS VII", page_icon="🦟", layout="wide")
+
+st.markdown(f"""
+<style>
+  .block-container {{ max-width: 1180px; padding-top: 1.5rem; }}
+  .capa {{ background: linear-gradient(120deg, {COR_PRIMARIA} 0%, #1b64be 100%); color: #fff;
+           border-radius: 14px; padding: 28px 34px; margin-bottom: 18px; }}
+  .capa .inst {{ font-size: .85rem; letter-spacing: .08em; text-transform: uppercase; opacity: .85; }}
+  .capa h1 {{ color: #fff; font-size: 2.1rem; margin: 6px 0 4px 0; padding: 0; }}
+  .capa .sub {{ font-size: 1.05rem; opacity: .95; }}
+  .capa .ed {{ float: right; text-align: right; font-size: .9rem; opacity: .9; }}
+  .secao {{ border-left: 5px solid {COR_PRIMARIA}; padding: 2px 0 2px 12px; margin: 34px 0 12px 0;
+            font-size: 1.45rem; font-weight: 700; color: {COR_PRIMARIA}; }}
+  .subsecao {{ font-size: 1.05rem; font-weight: 700; color: #333; margin: 16px 0 2px 0; }}
+  .cards {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 6px 0 8px 0; }}
+  .card {{ background: #f6f8fb; border-radius: 10px; padding: 14px 16px; border-top: 4px solid var(--c, {COR_PRIMARIA}); }}
+  .card .rot {{ font-size: .8rem; color: #555; text-transform: uppercase; letter-spacing: .04em; }}
+  .card .val {{ font-size: 1.9rem; font-weight: 700; color: #1a1a1a; line-height: 1.2; }}
+  .card .det {{ font-size: .85rem; color: #555; }}
+  .up {{ color: #c62828; font-weight: 600; }} .down {{ color: #2e7d32; font-weight: 600; }}
+  .destaque {{ background: #fff8e1; border-left: 5px solid #f2a600; border-radius: 8px; padding: 14px 18px; margin: 8px 0; }}
+  .destaque li {{ margin-bottom: 4px; }}
+  .texto {{ font-size: 1rem; line-height: 1.6; color: #222; text-align: justify; }}
+  .nota {{ font-size: .85rem; color: #555; line-height: 1.5; }}
+  .rodape {{ border-top: 1px solid #ddd; margin-top: 30px; padding-top: 10px; font-size: .8rem; color: #666; }}
+  span[data-baseweb="tag"] {{ background-color: {COR_PRIMARIA} !important; }}
+  @media print {{
+    [data-testid="stSidebar"], [data-testid="stHeader"], [data-testid="stToolbar"] {{ display: none !important; }}
+    .block-container {{ max-width: 100% !important; padding: 0 !important; }}
+    .js-plotly-plot {{ break-inside: avoid; }}
+  }}
+</style>
+""", unsafe_allow_html=True)
+
+
+# ------------------------------------------------------------------ mapa
+@st.cache_data
+def geojson_bairros():
+    """ds7.geojson com o nome de cada bairro (de BAIRROS_POLIGONOS) em properties.BAIRRO."""
+    if not GEOJSON_DS7.exists():
+        return None
+    g = json.loads(GEOJSON_DS7.read_text(encoding="utf-8"))
+    for i, f in enumerate(g.get("features", []), start=1):
+        f["properties"] = dict(f.get("properties") or {}, BAIRRO=BAIRROS_POLIGONOS.get(i) or f"Polígono {i}", N=i)
+    return g
+
+
+def mapa_bairros(valores: pd.Series, titulo: str, cor: str):
+    """Mapa de calor dos bairros do DS VII. `valores`: casos por BAIRRO (NaN = 1 ou 2 casos, ocultados)."""
+    g = geojson_bairros()
+    if g is None:
+        st.info("Mapa indisponível: não encontrei assets/ds7.geojson.")
+        return
+    nomes = [f["properties"]["BAIRRO"] for f in g["features"]]
+    z = [valores.get(nm) for nm in nomes]
+    texto = ["< 3" if (v is None or pd.isna(v)) and nm in valores.index else
+             ("0" if v is None or pd.isna(v) else fmt(v)) for nm, v in zip(nomes, z)]
+    z = [0 if v is None or pd.isna(v) else float(v) for v in z]
+    zmax = max(max(z), 1)
+    escala = [[0, "#fde9dc"], [1, cor]]
+    areas = [_area(f["geometry"]) for f in g["features"]]
+    grande = [a > 0.04 * sum(areas) for a in areas]
+    # Desenho em eixos simples (sem mapa de fundo e sem baixar nada da internet)
+    fig = go.Figure()
+    for f, nm, v, t, gr in zip(g["features"], nomes, z, texto, grande):
+        cor_b = "#eeeeee" if v == 0 else _mistura("#fde9dc", cor, v / zmax)
+        for anel in _aneis(f["geometry"]):
+            xs, ys = zip(*[(c[0], c[1]) for c in anel])
+            fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", fill="toself", fillcolor=cor_b,
+                                     line=dict(color="white", width=1.5), showlegend=False,
+                                     hoveron="fills", text=f"{nome_bairro(nm)}: {t} casos", hoverinfo="text"))
+        lon, lat = _centro(f["geometry"])
+        # nos bairros pequenos só o número; o nome aparece ao passar o mouse e na tabela abaixo
+        fig.add_annotation(x=lon, y=lat, text=f"{nome_bairro(nm)}<br><b>{t}</b>" if gr else f"<b>{t}</b>",
+                           showarrow=False, font=dict(size=11, color="#fff" if v / zmax > 0.55 else "#1a1a1a"))
+    # barra de cores
+    fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", showlegend=False, hoverinfo="skip",
+                             marker=dict(colorscale=escala, cmin=0, cmax=zmax, color=[0],
+                                         colorbar=dict(title="Casos", thickness=12), showscale=True)))
+    fig.update_xaxes(visible=False)
+    fig.update_yaxes(visible=False, scaleanchor="x", scaleratio=1.01)
+    fig.update_layout(title=dict(text=titulo, font=dict(size=15, color="#222")), height=600,
+                      margin=dict(l=0, r=0, t=45, b=0), paper_bgcolor="white", plot_bgcolor="white",
+                      hovermode="closest")
+    mostrar(fig)
+    fora = [nome_bairro(b) for b, v in valores.items() if b not in nomes and not pd.isna(v) and v > 0]
+    if fora:
+        st.caption(f"Fora do mapa (sem contorno no ds7.geojson): {', '.join(fora)}. Esses casos aparecem na tabela abaixo.")
+
+
+def _aneis(geom):
+    polys = [geom["coordinates"]] if geom["type"] == "Polygon" else geom["coordinates"]
+    return [p[0] for p in polys]
+
+
+def _area(geom):
+    anel = max(_aneis(geom), key=len)
+    return abs(sum(x0 * y1 - x1 * y0 for (x0, y0, *_), (x1, y1, *_) in zip(anel, anel[1:] + anel[:1]))) / 2
+
+
+def _mistura(c1, c2, t):
+    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(a, b))
+
+
+def _centro(geom):
+    """Centroide do maior anel do bairro (fórmula da área do polígono)."""
+    anel = max(_aneis(geom), key=len)
+    a = cx = cy = 0.0
+    for (x0, y0), (x1, y1) in zip([c[:2] for c in anel], [c[:2] for c in anel[1:] + anel[:1]]):
+        k = x0 * y1 - x1 * y0
+        a += k
+        cx += (x0 + x1) * k
+        cy += (y0 + y1) * k
+    if abs(a) < 1e-15:
+        xs, ys = zip(*[c[:2] for c in anel])
+        return sum(xs) / len(xs), sum(ys) / len(ys)
+    return cx / (3 * a), cy / (3 * a)
+
+
+# ------------------------------------------------------------------ dados
+@st.cache_data
+def carregar():
+    t = agr.carregar_tabelas(DADOS)
+    return (t["casos_semana"], t["casos_bairro_ano"], t["indicadores_ano"], t["perfil_ano"],
+            agr.ler_info(DADOS))
+
+
+def area_atualizacao():
+    """Upload dos bancos. O banco bruto só existe numa pasta temporária durante o processamento."""
+    with st.sidebar.expander("📥 Atualizar dados", expanded=False):
+        st.caption("Envie o banco do ano mais recente para atualizar. Os anos anteriores ficam guardados: "
+                   "cada banco substitui só o seu agravo e ano.")
+        arquivos = st.file_uploader("Bancos do SINAN (.dbf, .xls, .xlsx ou .ods)",
+                                    type=["dbf", "xls", "xlsx", "ods"], accept_multiple_files=True)
+        if arquivos and st.button("Processar e atualizar o boletim", type="primary"):
+            try:
+                with st.spinner("Processando os bancos..."):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        caminhos = []
+                        for i, f in enumerate(arquivos):
+                            caminho = Path(tmp) / f"banco_{i}{Path(f.name).suffix.lower()}"
+                            caminho.write_bytes(f.getbuffer())
+                            caminhos.append(caminho)
+                        novas, res, msgs = agr.processar(caminhos, [f.name for f in arquivos])
+                    # a pasta temporária (com os bancos) já foi apagada aqui
+                    tabelas = agr.mesclar(agr.carregar_tabelas(DADOS), novas)
+                    agr.salvar_tabelas(tabelas, DADOS, agr.info_atualizacao(res, agr.ler_info(DADOS)))
+                st.session_state["ultima_atualizacao"] = (res, msgs)
+                st.cache_data.clear()
+                st.rerun()
+            except Exception as e:  # noqa: BLE001
+                st.error(f"Não foi possível processar: {e}")
+        if "ultima_atualizacao" in st.session_state:
+            res, msgs = st.session_state["ultima_atualizacao"]
+            st.success("Boletim atualizado com:")
+            st.dataframe(res, hide_index=True)
+            for m in msgs:
+                if m.startswith("ERRO"):
+                    st.error(m)
+
+
+area_atualizacao()
+semana, bairro, indic, perfil, info = carregar()
+if semana.empty:
+    st.info("O boletim ainda não tem dados. Use **📥 Atualizar dados** na barra lateral para enviar os bancos do SINAN.")
+    st.stop()
+if "ANO_BANCO" in semana:
+    semana = semana.groupby(["AGRAVO", "REFERENCIA", "ANO", "SEMANA", "CLASSIFICACAO"], as_index=False)["CASOS"].sum()
+
+
+def nome_bairro(b):
+    pequenas = {"Da", "De", "Do", "Das", "Dos", "E"}
+    return " ".join(w.lower() if w in pequenas and i else w for i, w in enumerate(str(b).title().split()))
+
+
+def passo_bonito(maximo, marcas=3):
+    bruto = maximo / marcas
+    mag = 10 ** (len(str(int(bruto))) - 1) if bruto >= 1 else 1
+    for m in (1, 2, 2.5, 5, 10):
+        if m * mag >= bruto:
+            return m * mag
+    return 10 * mag
+
+
+def fmt(n):
+    return f"{int(round(n)):,}".replace(",", ".")
+
+
+def inicio_se(ano, se):
+    """Domingo que inicia a SE (calendário do MS)."""
+    primeiro = date(ano, 1, 1)
+    dom = primeiro - timedelta(days=(primeiro.weekday() + 1) % 7)
+    se1 = dom if (primeiro - dom).days <= 3 else dom + timedelta(days=7)
+    return se1 + timedelta(weeks=se - 1)
+
+
+# ------------------------------------------------------------------ barra lateral (não sai na impressão)
+with st.sidebar:
+    st.markdown("### 🦟 VigiaArbo")
+    st.header("Configurar o boletim")
+    agravos_disp = [a for a in COR_AGRAVO if a in semana["AGRAVO"].unique()]
+    agravos = st.multiselect("Agravos", agravos_disp, default=agravos_disp)
+    anos_disp = sorted(semana["ANO"].unique())
+    ano = st.selectbox("Ano do boletim", anos_disp[::-1])
+    ref_sem = semana[(semana["ANO"] == ano) & (semana["REFERENCIA"] == "Início dos sintomas")]
+    se_max = int(ref_sem["SEMANA"].max()) if len(ref_sem) else 52
+    se = st.slider("Dados até a semana epidemiológica", 1, 53, se_max)
+    referencia = st.radio("Data de referência", ["Início dos sintomas", "Notificação"])
+    anos_hist = [a for a in anos_disp if a < ano]
+    anos_canal = st.multiselect("Anos do diagrama de controle", anos_hist, default=anos_hist[-ANOS_SERIE:],
+                                help="O canal endêmico costuma excluir anos epidêmicos.")
+    opcoes_ini = anos_hist + [ano]
+    ano_ini = st.selectbox("Início da série histórica", opcoes_ini,
+                           index=next((i for i, a in enumerate(opcoes_ini) if a >= ano - ANOS_SERIE), 0))
+    edicao = st.text_input("Edição", f"Nº {se:02d}/{ano}")
+    st.caption("Para gerar PDF: menu ⋮ no canto superior direito ▸ Print, ou Ctrl+P / Cmd+P.")
+
+if not agravos:
+    st.info("Escolha pelo menos um agravo na barra lateral.")
+    st.stop()
+
+base = semana[semana["REFERENCIA"] == referencia]
+provaveis = base[base["CLASSIFICACAO"] != "Descartado"]
+
+
+def matriz(df, agravo, ini=None):
+    d = df[df["AGRAVO"] == agravo].groupby(["ANO", "SEMANA"])["CASOS"].sum().unstack(fill_value=0)
+    anos = range(ini if ini is not None else ano_ini, ano + 1)
+    return d.reindex(index=anos, columns=range(1, 54), fill_value=0)
+
+
+def ate_se(m, a):
+    return int(m.loc[a, :se].sum()) if a in m.index else 0
+
+
+def layout(fig, titulo="", y="Casos", x="Semana epidemiológica", altura=400, hover="x unified"):
+    fig.update_layout(
+        title=dict(text=titulo, font=dict(size=15, color="#222")), height=altura,
+        font=dict(family="sans-serif", size=12, color="#333"), plot_bgcolor="white", paper_bgcolor="white",
+        hovermode=hover, margin=dict(l=10, r=10, t=45 if titulo else 20, b=10),
+        legend=dict(orientation="h", yanchor="top", y=-0.2, xanchor="left", x=0),
+    )
+    fig.update_xaxes(title=x, showgrid=False, linecolor="#ccc")
+    fig.update_yaxes(title=y, gridcolor="#eee", zeroline=False, rangemode="tozero")
+    return fig
+
+
+def mostrar(fig):
+    st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
+
+
+def variacao(atual, anterior):
+    if not anterior:
+        return "sem dados do ano anterior"
+    v = (atual - anterior) / anterior * 100
+    cls, seta = ("up", "▲") if v > 0 else ("down", "▼")
+    return f'<span class="{cls}">{seta} {abs(v):.0f}%</span> vs. {ano - 1}'
+
+
+# ------------------------------------------------------------------ capa
+periodo = (f"SE 1 a {se} de {ano} ({inicio_se(ano, 1):%d/%m/%Y} a "
+           f"{inicio_se(ano, se) + timedelta(days=6):%d/%m/%Y})")
+st.markdown(f"""
+<div class="capa">
+  <div class="ed">{edicao}<br>Publicado em {date.today():%d/%m/%Y}<br>Dados de {info.get("atualizado_em", "-")[:10]}</div>
+  <div class="inst">{NOME_APP} · {INSTITUICAO}</div>
+  <h1>{TITULO}</h1>
+  <div class="sub">{' · '.join(agravos)} &nbsp;|&nbsp; {periodo}</div>
+</div>""", unsafe_allow_html=True)
+
+# ------------------------------------------------------------------ cálculo dos indicadores
+res = {}
+for ag in agravos:
+    m_prov = matriz(provaveis, ag, anos_disp[0])
+    m_not = matriz(base, ag, anos_disp[0])
+    m_conf = matriz(base[base["CLASSIFICACAO"] == "Confirmado"], ag, anos_disp[0])
+    canal = m_prov.loc[[a for a in anos_canal if a in m_prov.index]]
+    q3 = canal.quantile(0.75) if len(canal) >= 3 else None
+    cur = m_prov.loc[ano, :se]
+    acima = [int(s) for s in cur.index if q3 is not None and cur[s] > q3[s] and cur[s] > 0]
+    b = bairro[(bairro["AGRAVO"] == ag) & (bairro["ANO"] == ano)].dropna(subset=["PROVAVEIS"])
+    top = b.sort_values("PROVAVEIS", ascending=False).head(3)
+    ind = indic[(indic["AGRAVO"] == ag) & (indic["ANO"] == ano)] if not indic.empty else pd.DataFrame()
+
+    def g(c, ind=ind):
+        return int(ind[c].sum()) if len(ind) and c in ind else 0
+
+    res[ag] = dict(
+        m_prov=m_prov, notif=ate_se(m_not, ano), prov=ate_se(m_prov, ano), conf=ate_se(m_conf, ano),
+        prov_ant=ate_se(m_prov, ano - 1), acima=acima, q3=q3, top=top,
+        graves=g("GRAVES"), hosp=g("HOSPITALIZADOS"), obitos=g("OBITOS"), obitos_inv=g("OBITOS_INVESTIGACAO"),
+    )
+    res[ag]["desc"] = res[ag]["notif"] - res[ag]["prov"]
+
+# ------------------------------------------------------------------ destaques
+st.markdown('<div class="secao">Destaques</div>', unsafe_allow_html=True)
+cards = ""
+for ag in agravos:
+    r = res[ag]
+    cards += (f'<div class="card" style="--c:{COR_AGRAVO[ag]}"><div class="rot">{ag} · casos prováveis</div>'
+              f'<div class="val">{fmt(r["prov"])}</div><div class="det">{variacao(r["prov"], r["prov_ant"])}</div></div>')
+tot_ob = sum(res[a]["obitos"] for a in agravos)
+tot_inv = sum(res[a]["obitos_inv"] for a in agravos)
+cards += (f'<div class="card" style="--c:#555"><div class="rot">Óbitos confirmados</div>'
+          f'<div class="val">{fmt(tot_ob)}</div><div class="det">{fmt(tot_inv)} em investigação</div></div>')
+st.markdown(f'<div class="cards">{cards}</div>', unsafe_allow_html=True)
+
+itens = []
+for ag in agravos:
+    r = res[ag]
+    frase = f"<b>{ag}:</b> {fmt(r['prov'])} casos prováveis até a SE {se}"
+    if r["prov_ant"]:
+        v = (r["prov"] - r["prov_ant"]) / r["prov_ant"] * 100
+        frase += f", {'aumento' if v > 0 else 'redução'} de {abs(v):.0f}% em relação ao mesmo período de {ano - 1}"
+    if r["acima"]:
+        frase += f"; {len(r['acima'])} semana(s) acima do limite superior do diagrama de controle"
+    elif r["q3"] is not None:
+        frase += "; curva dentro do esperado no diagrama de controle"
+    itens.append(frase + ".")
+st.markdown('<div class="destaque"><ul>' + "".join(f"<li>{i}</li>" for i in itens) + "</ul></div>",
+            unsafe_allow_html=True)
+
+# ------------------------------------------------------------------ 1. cenário geral
+st.markdown('<div class="secao">1. Cenário geral</div>', unsafe_allow_html=True)
+col1, col2 = st.columns(2)
+with col1:
+    fig = go.Figure()
+    for ag in agravos:
+        y = res[ag]["m_prov"].loc[ano, :se]
+        fig.add_trace(go.Scatter(x=y.index, y=y.values, name=ag, mode="lines",
+                                 line=dict(color=COR_AGRAVO[ag], width=2.5),
+                                 hovertemplate=f"{ag}: %{{y}}<extra></extra>"))
+    mostrar(layout(fig, f"Figura 1.1. Casos prováveis por semana, {ano}"))
+with col2:
+    anual = (provaveis[provaveis["AGRAVO"].isin(agravos) & provaveis["ANO"].between(ano_ini, ano)]
+             .groupby(["ANO", "AGRAVO"])["CASOS"].sum().unstack(fill_value=0)
+             .reindex(range(ano_ini, ano + 1), fill_value=0))
+    fig = go.Figure()
+    for ag in [a for a in agravos if a in anual.columns]:
+        fig.add_trace(go.Bar(x=anual.index, y=anual[ag], name=ag, marker_color=COR_AGRAVO[ag],
+                             hovertemplate=f"{ag} %{{x}}: %{{y}}<extra></extra>"))
+    fig.update_layout(barmode="group", bargap=0.25, bargroupgap=0.06)
+    fig.update_xaxes(dtick=1)
+    mostrar(layout(fig, f"Figura 1.2. Casos prováveis por ano, {ano_ini} a {ano}", x="Ano", hover="closest"))
+
+tab = pd.DataFrame({
+    "Notificados": [res[a]["notif"] for a in agravos],
+    "Descartados": [res[a]["desc"] for a in agravos],
+    "Prováveis": [res[a]["prov"] for a in agravos],
+    "Confirmados": [res[a]["conf"] for a in agravos],
+    f"Prováveis {ano - 1} (mesmo período)": [res[a]["prov_ant"] for a in agravos],
+    "Hospitalizados": [res[a]["hosp"] for a in agravos],
+    "Óbitos": [res[a]["obitos"] for a in agravos],
+    "Óbitos em investigação": [res[a]["obitos_inv"] for a in agravos],
+}, index=agravos)
+st.markdown(f'<div class="subsecao">Tabela 1. Resumo por agravo, SE 1 a {se} de {ano}</div>', unsafe_allow_html=True)
+st.dataframe(tab, width="stretch")
+st.markdown('<div class="nota">Hospitalizações e óbitos referem-se ao ano inteiro, entre os casos prováveis.</div>',
+            unsafe_allow_html=True)
+
+# ------------------------------------------------------------------ uma seção por agravo
+for n, ag in enumerate(agravos, start=2):
+    r = res[ag]
+    cor = COR_AGRAVO[ag]
+    m = r["m_prov"].loc[ano_ini:ano]
+    st.markdown(f'<div class="secao" style="border-color:{cor}">{n}. {ag}</div>', unsafe_allow_html=True)
+
+    # texto automático
+    txt = (f"Em {ano}, até a SE {se}, foram notificados <b>{fmt(r['notif'])}</b> casos de {ag.lower()} entre "
+           f"residentes do Distrito Sanitário VII, dos quais <b>{fmt(r['prov'])}</b> são casos prováveis "
+           f"e <b>{fmt(r['conf'])}</b> foram confirmados. ")
+    if r["prov_ant"]:
+        v = (r["prov"] - r["prov_ant"]) / r["prov_ant"] * 100
+        txt += (f"Em relação ao mesmo período de {ano - 1} ({fmt(r['prov_ant'])} casos prováveis), houve "
+                f"{'aumento' if v > 0 else 'redução'} de {abs(v):.0f}%. ")
+    if r["q3"] is not None:
+        txt += (f"No diagrama de controle, {len(r['acima'])} semana(s) ultrapassaram o limite superior "
+                f"(SE {', '.join(map(str, r['acima']))}). " if r["acima"] else
+                "No diagrama de controle, a curva permaneceu abaixo do limite superior em todas as semanas. ")
+    if len(r["top"]):
+        lista = ", ".join(f"{nome_bairro(b)} ({fmt(v)})" for b, v in zip(r["top"]["BAIRRO"], r["top"]["PROVAVEIS"]))
+        txt += f"Os bairros com mais casos prováveis no ano foram {lista}. "
+    if ag == "Dengue" and r["graves"]:
+        txt += f"Foram registrados {fmt(r['graves'])} casos de dengue com sinais de alarme ou dengue grave. "
+    st.markdown(f'<div class="texto">{txt}</div>', unsafe_allow_html=True)
+
+    # diagrama de controle
+    if r["q3"] is not None:
+        canal = r["m_prov"].loc[[a for a in anos_canal if a in r["m_prov"].index]]
+        q1, med, q3 = canal.quantile(0.25), canal.median(), canal.quantile(0.75)
+        y = r["m_prov"].loc[ano, :se]
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=q3.index, y=q3.values, mode="lines", line=dict(width=0), showlegend=False,
+                                 hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=q1.index, y=q1.values, mode="lines", line=dict(width=0), fill="tonexty",
+                                 fillcolor=COR_FAIXA, name="Zona esperada (1º a 3º quartil)", hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=q3.index, y=q3.values, mode="lines",
+                                 line=dict(color="#c62828", width=1.2, dash="dot"),
+                                 name="Limite superior", hovertemplate="Limite superior: %{y:.0f}<extra></extra>"))
+        fig.add_trace(go.Scatter(x=med.index, y=med.values, mode="lines",
+                                 line=dict(color="#666", width=1.4, dash="dash"),
+                                 name="Mediana", hovertemplate="Mediana: %{y:.0f}<extra></extra>"))
+        fig.add_trace(go.Scatter(x=y.index, y=y.values, mode="lines+markers", name=str(ano),
+                                 line=dict(color=cor, width=2.6), marker=dict(size=6),
+                                 hovertemplate=f"<b>{ano}: %{{y}}</b><extra></extra>"))
+        mostrar(layout(fig, f"Figura {n}.1. Diagrama de controle de {ag.lower()}, {ano} "
+                            f"(referência: {', '.join(map(str, sorted(anos_canal)))})"))
+    else:
+        st.info("Escolha pelo menos 3 anos na barra lateral para montar o diagrama de controle.")
+
+    c1, c2 = st.columns(2)
+    with c1:  # anos sobrepostos
+        fig = go.Figure()
+        for a in m.index:
+            if a == ano:
+                continue
+            fig.add_trace(go.Scatter(x=m.columns, y=m.loc[a].values, name=str(a), mode="lines",
+                                     line=dict(color=COR_HISTORICO, width=1), showlegend=False,
+                                     hovertemplate=f"{a}: %{{y}}<extra></extra>"))
+        y = m.loc[ano, :se]
+        fig.add_trace(go.Scatter(x=[None], y=[None], mode="lines", line=dict(color=COR_HISTORICO),
+                                 name="Anos anteriores"))
+        fig.add_trace(go.Scatter(x=y.index, y=y.values, name=str(ano), mode="lines", line=dict(color=cor, width=3),
+                                 hovertemplate=f"<b>{ano}: %{{y}}</b><extra></extra>"))
+        mostrar(layout(fig, f"Figura {n}.2. {ano} comparado aos anos anteriores", altura=380))
+    with c2:  # mapa de calor
+        fig = go.Figure(go.Heatmap(z=m.values, x=m.columns, y=[str(a) for a in m.index], colorscale=ESCALA_CALOR,
+                                   xgap=1, ygap=1, colorbar=dict(title="Casos", thickness=12),
+                                   hovertemplate="%{y}, SE %{x}: %{z} casos<extra></extra>"))
+        fig = layout(fig, f"Figura {n}.3. Intensidade por semana e ano", y="", altura=380, hover="closest")
+        fig.update_yaxes(autorange="reversed", dtick=1, rangemode=None)
+        mostrar(fig)
+
+    # série contínua
+    cont = m.stack().rename("CASOS").reset_index()
+    cont = cont[~((cont["ANO"] == ano) & (cont["SEMANA"] > se))]
+    cont = cont[(cont["SEMANA"] < 53) | (cont["CASOS"] > 0)]
+    cont["ROT"] = cont["ANO"].astype(str) + "-SE" + cont["SEMANA"].astype(str).str.zfill(2)
+    cont["MM4"] = cont["CASOS"].rolling(4, min_periods=1).mean()
+    fig = go.Figure()
+    fig.add_trace(go.Bar(x=cont["ROT"], y=cont["CASOS"], name="Casos na semana", marker_color="#d6e6fb",
+                         hovertemplate="%{x}: %{y} casos<extra></extra>"))
+    fig.add_trace(go.Scatter(x=cont["ROT"], y=cont["MM4"], name="Média móvel de 4 semanas", mode="lines",
+                             line=dict(color=cor, width=2), hovertemplate="Média móvel: %{y:.1f}<extra></extra>"))
+    ini = cont.loc[cont["SEMANA"] == 1, "ROT"]
+    fig.update_xaxes(tickmode="array", tickvals=list(ini), ticktext=[t[:4] for t in ini])
+    mostrar(layout(fig, f"Figura {n}.4. Série histórica de casos prováveis, {ano_ini} a {ano}", x="Ano", altura=340)
+            .update_layout(bargap=0))
+
+    c3, c4 = st.columns(2)
+    with c3:  # pirâmide etária
+        p = perfil[(perfil["AGRAVO"] == ag) & (perfil["ANO"] == ano)] if not perfil.empty else pd.DataFrame()
+        if len(p):
+            pv = (p.pivot_table(index="FAIXA_ETARIA", columns="SEXO", values="CASOS", aggfunc="sum")
+                  .reindex(FAIXAS).fillna(0))
+            fig = go.Figure()
+            for sexo, cor_s, sinal in (("Feminino", "#ee7fac", -1), ("Masculino", "#257de0", 1)):
+                if sexo in pv:
+                    fig.add_trace(go.Bar(y=pv.index, x=sinal * pv[sexo], name=sexo, orientation="h",
+                                         marker_color=cor_s, customdata=pv[sexo],
+                                         hovertemplate=f"{sexo}: %{{customdata:.0f}}<extra></extra>"))
+            maior = max(float(pv.max().max()), 1)
+            passo = passo_bonito(maior)
+            lim = maior * 1.08
+            fig.update_layout(barmode="relative", bargap=0.15)
+            fig = layout(fig, f"Figura {n}.5. Casos prováveis por faixa etária e sexo, {ano}",
+                         y="", x="Casos (faixa etária em anos)", altura=420, hover="y unified")
+            k = int(maior // passo)
+            marcas = [i * passo for i in range(-k, k + 1)]
+            fig.update_xaxes(range=[-lim, lim], tickvals=marcas, ticktext=[fmt(abs(v)) for v in marcas])
+            mostrar(fig)
+    with c4:  # classificação
+        cls = (base[(base["AGRAVO"] == ag) & base["ANO"].between(ano_ini, ano)]
+               .groupby(["ANO", "CLASSIFICACAO"])["CASOS"].sum().unstack(fill_value=0)
+               .reindex(range(ano_ini, ano + 1), fill_value=0))
+        fig = go.Figure()
+        for nome, c in COR_CLASSIF.items():
+            if nome in cls.columns:
+                fig.add_trace(go.Bar(x=cls.index, y=cls[nome], name=nome,
+                                     marker=dict(color=c, line=dict(color="white", width=1)),
+                                     hovertemplate=f"{nome}: %{{y}}<extra></extra>"))
+        fig.update_layout(barmode="stack", bargap=0.3)
+        fig.update_xaxes(dtick=1)
+        mostrar(layout(fig, f"Figura {n}.6. Notificações por classificação final", x="Ano",
+                       y="Notificações", altura=420))
+
+    # mapa de calor dos bairros no ano do boletim
+    vb = bairro[(bairro["AGRAVO"] == ag) & (bairro["ANO"] == ano)].set_index("BAIRRO")["PROVAVEIS"]
+    if len(vb):
+        mapa_bairros(vb, f"Figura {n}.7. Mapa de calor: casos prováveis de {ag.lower()} por bairro, {ano}", cor)
+
+    # bairros (últimos 6 anos)
+    bb = bairro[(bairro["AGRAVO"] == ag) & bairro["ANO"].between(max(ano_ini, ano - 5), ano)]
+    tb = bb.pivot_table(index="BAIRRO", columns="ANO", values="PROVAVEIS", aggfunc="sum", dropna=False)
+    if len(tb):
+        if ano in tb:
+            tb = tb.loc[tb[ano].fillna(0).sort_values(ascending=False).index]
+        tb.index = tb.index.map(nome_bairro)
+        st.markdown(f'<div class="subsecao">Tabela {n}. Casos prováveis de {ag.lower()} por bairro de residência</div>',
+                    unsafe_allow_html=True)
+        st.dataframe(tb.rename(columns=str).style.format(lambda v: "< 3" if pd.isna(v) else fmt(v))
+                     .background_gradient(cmap="Blues", axis=None), width="stretch")
+
+# ------------------------------------------------------------------ notas técnicas
+st.markdown('<div class="secao">Notas técnicas</div>', unsafe_allow_html=True)
+st.markdown(f"""
+<div class="nota">
+<b>Fonte:</b> Sistema de Informação de Agravos de Notificação (SINAN Online), dados extraídos e agregados pela
+Vigilância Epidemiológica do DS VII. Dados de {ano} sujeitos a alteração.<br>
+<b>Território:</b> residentes de Recife nos bairros do Distrito Sanitário VII.<br>
+<b>Caso provável:</b> todo caso notificado, exceto os descartados.<br>
+<b>Semana epidemiológica:</b> pela data de {referencia.lower()}, conforme calendário do Ministério da Saúde.<br>
+<b>Diagrama de controle:</b> mediana e quartis dos casos prováveis por semana nos anos de referência; o 3º quartil
+é o limite superior esperado.<br>
+<b>Bancos utilizados:</b> {"; ".join(f"{k} (atualizado em {v['atualizado_em'][:10]})" for k, v in info.get("bancos", {}).items()) if isinstance(info.get("bancos"), dict) else "-"}.<br>
+<b>Tabelas anuais</b> (bairros, perfil, hospitalizações e óbitos): pelo ano da notificação.<br>
+<b>Privacidade:</b> o boletim usa apenas contagens agregadas; bairros com 1 ou 2 casos no ano aparecem como “&lt; 3”.
+</div>
+<div class="rodape">{NOME_APP} · {INSTITUICAO} · {TITULO} · {edicao}</div>
+""", unsafe_allow_html=True)

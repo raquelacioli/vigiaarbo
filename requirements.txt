@@ -1,0 +1,8 @@
+streamlit
+pandas
+plotly
+matplotlib
+openpyxl
+odfpy
+dbfread
+simpledbf
