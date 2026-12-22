@@ -125,13 +125,17 @@ Publique só o PDF. O link do app (com a área de atualização) não precisa ir
 
 Se o VigiaArbo estiver publicado no Streamlit Cloud:
 
-1. **Defina uma senha para a atualização.** No painel do app em share.streamlit.io, abra *Settings ▸ Secrets* e
-   coloque:
+1. **Coloque o login (e-mail e senha) nos Secrets, nunca no código.** O repositório é público: tudo o que estiver
+   nos arquivos do GitHub qualquer pessoa pode ler. No painel do app em share.streamlit.io, clique nos três pontinhos
+   do app ▸ *Settings* ▸ *Secrets*, cole as duas linhas abaixo trocando pelo e-mail e pela senha de vocês, e salve:
    ```
-   SENHA_BOLETIM = "uma-senha-forte"
+   LOGIN_EMAIL = "email-da-vigilancia@exemplo.com"
+   LOGIN_SENHA = "a-senha-escolhida"
    ```
-   Com isso, a área **📥 Atualizar dados** só aceita envio de quem souber a senha. Sem ela, qualquer pessoa com o link
-   poderia enviar bancos e trocar os números do boletim.
+   Com isso, o app abre numa tela de entrada e só mostra o boletim e a área **📥 Atualizar dados** para quem
+   digitar o e-mail e a senha certos. Quem entrou já pode atualizar, sem segunda senha. Para trocar a senha,
+   é só editar os Secrets. Sem esses Secrets (por exemplo, rodando no seu computador), o app abre direto.
+   O público vê o boletim pelo PDF no Google Sites, não pelo app.
 2. **O app esquece os dados quando reinicia.** O Streamlit Cloud apaga a pasta `dados/` quando o app reinicia
    (por inatividade ou quando você muda o código). Por isso existe a **💾 cópia da série (.zip)** (passo 4, item 7):
    depois de um reinício, envie o .zip mais recente junto com o banco do ano atual e a série volta inteira.

@@ -236,7 +236,7 @@ def gerar_pdf(ctx: dict) -> bytes:
         k = len(anual.columns)
         larg = 0.8 / max(k, 1)
         for i, ag in enumerate(anual.columns):
-            ax.bar([a + (i - (k - 1) / 2) * larg for a in anual.index], anual[ag], width=larg * 0.95,
+            ax.bar([a + (i - (k - 1) / 2) * larg for a in anual.index], anual[ag].fillna(0), width=larg * 0.95,
                    color=ctx["cores"][ag], label=ag)
         ax.set_xticks(list(anual.index))
         ax.set_title(f"Figura 1.2. Casos prováveis por ano, {ctx['ano_ini']} a {ctx['ano']}")
@@ -260,7 +260,7 @@ def gerar_pdf(ctx: dict) -> bytes:
             p.secao(f"{n}. {ag}", cor)
             p.paragrafo(ctx["textos"][ag])
             if r["q3"] is not None:
-                canal = r["m_prov"].loc[[a for a in ctx["anos_canal"] if a in r["m_prov"].index]]
+                canal = r["m_prov"].loc[r["anos_ref"]]
                 q1, med, q3 = canal.quantile(0.25), canal.median(), canal.quantile(0.75)
                 ax = p.eixo(0.28)
                 ax.fill_between(q1.index, q1.values, q3.values, color=cor, alpha=0.12, lw=0,
@@ -270,7 +270,7 @@ def gerar_pdf(ctx: dict) -> bytes:
                 y = r["m_prov"].loc[ano, :se]
                 ax.plot(y.index, y.values, color=cor, lw=2, marker="o", ms=2.5, label=str(ano))
                 ax.set_title(f"Figura {n}.1. Diagrama de controle de {ag.lower()}, {ano} "
-                             f"(referência: {', '.join(map(str, sorted(ctx['anos_canal'])))})")
+                             f"(referência: {', '.join(map(str, r['anos_ref']))})")
                 ax.legend(loc="upper right", ncol=2)
                 _estilo(ax)
             ax = p.eixo(0.23)

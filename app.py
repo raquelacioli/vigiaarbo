@@ -24,6 +24,21 @@ sys.path.insert(0, str(PASTA_APP))
 import agregar as agr  # noqa: E402  (funções de leitura e agregação do SINAN, deste mesmo módulo)
 import pdf_boletim  # noqa: E402
 
+# O Streamlit Cloud pode manter na memória a versão antiga de agregar.py e pdf_boletim.py depois que os
+# arquivos são trocados no GitHub. Recarrega os dois sempre que o arquivo for mais novo que o carregado.
+import importlib  # noqa: E402
+import os  # noqa: E402
+
+for _mod in (agr, pdf_boletim):
+    try:
+        _mtime = os.path.getmtime(_mod.__file__)
+        if getattr(_mod, "_vigiaarbo_mtime", None) != _mtime:
+            if getattr(_mod, "_vigiaarbo_mtime", None) is not None:
+                importlib.reload(_mod)
+            _mod._vigiaarbo_mtime = _mtime
+    except Exception:
+        pass
+
 DADOS = PASTA_APP / "dados"
 ANOS_SERIE = 5
 # Contorno dos 13 bairros do DS VII: em assets/ ou na mesma pasta do app.py
@@ -189,11 +204,42 @@ def segredo(nome):
         return None
 
 
+def _igual(a, b):
+    return hmac.compare_digest(str(a).encode(), str(b).encode())
+
+
+def exigir_login():
+    """Tela de entrada com e-mail e senha.
+
+    O e-mail e a senha ficam só nos Secrets do Streamlit (LOGIN_EMAIL e LOGIN_SENHA), nunca no código.
+    Sem esses Secrets (por exemplo, usando no próprio computador), o app abre direto.
+    """
+    email_ok, senha_ok = segredo("LOGIN_EMAIL"), segredo("LOGIN_SENHA")
+    if not (email_ok and senha_ok) or st.session_state.get("logado"):
+        return
+    st.markdown("## 🦟 VigiaArbo · DS VII")
+    st.caption("Acesso restrito à Vigilância Epidemiológica do Distrito Sanitário VII.")
+    with st.form("login"):
+        email = st.text_input("E-mail")
+        senha = st.text_input("Senha", type="password")
+        entrar = st.form_submit_button("Entrar", type="primary")
+    if entrar:
+        if _igual(email.strip().lower(), str(email_ok).strip().lower()) and _igual(senha, senha_ok):
+            st.session_state["logado"] = True
+            st.rerun()
+        st.error("E-mail ou senha incorretos.")
+    st.stop()
+
+
+exigir_login()
+
+
 def area_atualizacao():
     """Upload dos bancos. O banco bruto só existe numa pasta temporária durante o processamento."""
     with st.sidebar.expander("📥 Atualizar dados", expanded=False):
-        # Se SENHA_BOLETIM estiver nos secrets (obrigatório no Streamlit Cloud), só atualiza quem souber a senha
-        senha_ok = segredo("SENHA_BOLETIM")
+        # Com o login (LOGIN_EMAIL/LOGIN_SENHA) ativo, quem entrou já pode atualizar. Sem login, vale a
+        # senha antiga SENHA_BOLETIM, se estiver nos Secrets.
+        senha_ok = None if st.session_state.get("logado") else segredo("SENHA_BOLETIM")
         if senha_ok:
             senha = st.text_input("Senha", type="password")
             if not senha:
@@ -262,6 +308,20 @@ if semana.empty:
             "que você guardou e o banco do ano mais recente. Na primeira vez, envie os bancos dos últimos "
             f"{agr.ANOS_GUARDADOS} anos.")
     st.stop()
+# Anos com banco enviado, por agravo. Só eles entram no boletim: um banco de 2023 traz alguns casos com início
+# dos sintomas em 2022 (ou antes), mas isso não é o ano de 2022 inteiro, e entraria quase zerado nos cálculos.
+if "ANO_BANCO" in semana:
+    BANCOS = set(zip(semana["AGRAVO"], semana["ANO_BANCO"].astype(int)))
+else:  # dados antigos, sem ANO_BANCO: o ANO das tabelas de bairro é o ano do banco
+    BANCOS = set(zip(bairro["AGRAVO"], bairro["ANO"].astype(int)))
+semana = semana[[(a, int(y)) in BANCOS for a, y in zip(semana["AGRAVO"], semana["ANO"])]]
+encerr = encerr[[(a, int(y)) in BANCOS for a, y in zip(encerr["AGRAVO"], encerr["ANO"])]] if len(encerr) else encerr
+
+
+def anos_com_banco(agravo, anos):
+    return [a for a in anos if (agravo, a) in BANCOS]
+
+
 if "ANO_BANCO" in semana:
     semana = semana.groupby(["AGRAVO", "REFERENCIA", "ANO", "SEMANA", "CLASSIFICACAO"], as_index=False)["CASOS"].sum()
 
@@ -296,15 +356,16 @@ def inicio_se(ano, se):
 with st.sidebar:
     st.markdown("### 🦟 VigiaArbo")
     st.header("Configurar o boletim")
-    agravos_disp = [a for a in COR_AGRAVO if a in semana["AGRAVO"].unique()]
-    agravos = st.multiselect("Agravos", agravos_disp, default=agravos_disp)
-    anos_disp = sorted(semana["ANO"].unique())
+    anos_disp = sorted({y for _, y in BANCOS})
     ano = st.selectbox("Ano do boletim", anos_disp[::-1])
+    agravos_disp = [a for a in COR_AGRAVO if (a, ano) in BANCOS]
+    agravos = st.multiselect("Agravos", agravos_disp, default=agravos_disp,
+                             help="Aparecem os agravos que têm banco enviado do ano escolhido.")
     ref_sem = semana[(semana["ANO"] == ano) & (semana["REFERENCIA"] == "Início dos sintomas")]
     se_max = int(ref_sem["SEMANA"].max()) if len(ref_sem) else 52
     se = st.slider("Dados até a semana epidemiológica", 1, 53, se_max)
     referencia = st.radio("Data de referência", ["Início dos sintomas", "Notificação"])
-    anos_hist = [a for a in anos_disp if a < ano]
+    anos_hist = [a for a in anos_disp if a < ano and any((g, a) in BANCOS for g in agravos)]
     anos_canal = st.multiselect("Anos do diagrama de controle", anos_hist, default=anos_hist[-ANOS_SERIE:],
                                 help="O canal endêmico costuma excluir anos epidêmicos.")
     opcoes_ini = anos_hist + [ano]
@@ -322,8 +383,9 @@ provaveis = base[base["CLASSIFICACAO"] != "Descartado"]
 
 
 def matriz(df, agravo, ini=None):
+    """Casos por ano (linhas) e semana (colunas), só dos anos com banco enviado desse agravo."""
     d = df[df["AGRAVO"] == agravo].groupby(["ANO", "SEMANA"])["CASOS"].sum().unstack(fill_value=0)
-    anos = range(ini if ini is not None else ano_ini, ano + 1)
+    anos = anos_com_banco(agravo, range(ini if ini is not None else ano_ini, ano + 1))
     return d.reindex(index=anos, columns=range(1, 54), fill_value=0)
 
 
@@ -372,7 +434,8 @@ for ag in agravos:
     m_prov = matriz(provaveis, ag, anos_disp[0])
     m_not = matriz(base, ag, anos_disp[0])
     m_conf = matriz(base[base["CLASSIFICACAO"] == "Confirmado"], ag, anos_disp[0])
-    canal = m_prov.loc[[a for a in anos_canal if a in m_prov.index]]
+    anos_ref = [a for a in sorted(anos_canal) if a in m_prov.index]
+    canal = m_prov.loc[anos_ref]
     q3 = canal.quantile(0.75) if len(canal) >= 3 else None
     cur = m_prov.loc[ano, :se]
     acima = [int(s) for s in cur.index if q3 is not None and cur[s] > q3[s] and cur[s] > 0]
@@ -385,7 +448,8 @@ for ag in agravos:
 
     res[ag] = dict(
         m_prov=m_prov, notif=ate_se(m_not, ano), prov=ate_se(m_prov, ano), conf=ate_se(m_conf, ano),
-        prov_ant=ate_se(m_prov, ano - 1), acima=acima, q3=q3, top=top,
+        prov_ant=ate_se(m_prov, ano - 1) if ano - 1 in m_prov.index else None, acima=acima, q3=q3, top=top,
+        anos_ref=anos_ref,
         graves=g("GRAVES"), hosp=g("HOSPITALIZADOS"), obitos=g("OBITOS"), obitos_inv=g("OBITOS_INVESTIGACAO"),
     )
     res[ag]["desc"] = res[ag]["notif"] - res[ag]["prov"]
@@ -453,7 +517,9 @@ with col1:
 with col2:
     anual = (provaveis[provaveis["AGRAVO"].isin(agravos) & provaveis["ANO"].between(ano_ini, ano)]
              .groupby(["ANO", "AGRAVO"])["CASOS"].sum().unstack(fill_value=0)
-             .reindex(range(ano_ini, ano + 1), fill_value=0))
+             .reindex([a for a in anos_disp if ano_ini <= a <= ano]))
+    for _ag in anual.columns:  # ano sem banco daquele agravo fica sem barra (não é zero)
+        anual.loc[[a for a in anual.index if (_ag, a) not in BANCOS], _ag] = float("nan")
     fig = go.Figure()
     for ag in [a for a in agravos if a in anual.columns]:
         fig.add_trace(go.Bar(x=anual.index, y=anual[ag], name=ag, marker_color=COR_AGRAVO[ag],
@@ -467,7 +533,8 @@ tab = pd.DataFrame({
     "Descartados": [res[a]["desc"] for a in agravos],
     "Prováveis": [res[a]["prov"] for a in agravos],
     "Confirmados": [res[a]["conf"] for a in agravos],
-    f"Prováveis {ano - 1} (mesmo período)": [res[a]["prov_ant"] for a in agravos],
+    f"Prováveis {ano - 1} (mesmo período)": [res[a]["prov_ant"] if res[a]["prov_ant"] is not None else "sem dados"
+                                             for a in agravos],
     "Hospitalizados": [res[a]["hosp"] for a in agravos],
     "Óbitos": [res[a]["obitos"] for a in agravos],
     "Óbitos em investigação": [res[a]["obitos_inv"] for a in agravos],
@@ -536,7 +603,7 @@ for n, ag in enumerate(agravos, start=2):
 
     # diagrama de controle
     if r["q3"] is not None:
-        canal = r["m_prov"].loc[[a for a in anos_canal if a in r["m_prov"].index]]
+        canal = r["m_prov"].loc[r["anos_ref"]]
         q1, med, q3 = canal.quantile(0.25), canal.median(), canal.quantile(0.75)
         y = r["m_prov"].loc[ano, :se]
         fig = go.Figure()
@@ -554,9 +621,10 @@ for n, ag in enumerate(agravos, start=2):
                                  line=dict(color=cor, width=2.6), marker=dict(size=6),
                                  hovertemplate=f"<b>{ano}: %{{y}}</b><extra></extra>"))
         mostrar(layout(fig, f"Figura {n}.1. Diagrama de controle de {ag.lower()}, {ano} "
-                            f"(referência: {', '.join(map(str, sorted(anos_canal)))})"))
+                            f"(referência: {', '.join(map(str, r['anos_ref']))})"))
     else:
-        st.info("Escolha pelo menos 3 anos na barra lateral para montar o diagrama de controle.")
+        st.info("O diagrama de controle precisa de pelo menos 3 anos anteriores com banco enviado. "
+                "Confira os anos escolhidos na barra lateral.")
 
     c1, c2 = st.columns(2)
     with c1:  # anos sobrepostos
@@ -623,7 +691,7 @@ for n, ag in enumerate(agravos, start=2):
     with c4:  # classificação
         cls = (base[(base["AGRAVO"] == ag) & base["ANO"].between(ano_ini, ano)]
                .groupby(["ANO", "CLASSIFICACAO"])["CASOS"].sum().unstack(fill_value=0)
-               .reindex(range(ano_ini, ano + 1), fill_value=0))
+               .reindex(anos_com_banco(ag, range(ano_ini, ano + 1)), fill_value=0))
         PDF["classificacao"][ag] = cls
         fig = go.Figure()
         for nome, c in COR_CLASSIF.items():
