@@ -10,7 +10,7 @@ O boletim tem:
 - capa, destaques e textos automáticos;
 - cenário geral;
 - uma seção por agravo (dengue, chikungunya e zika), com diagrama de controle, comparação com os anos anteriores,
-  mapa de calor por semana, série histórica, pirâmide etária, classificação final, **notificações encerradas e sem encerramento**, **mapa de calor dos 13 bairros
+  intensidade por semana e ano, série histórica, pirâmide etária, classificação final, **notificações encerradas e sem encerramento**, **mapa coroplético (distribuição espacial dos casos por bairro) dos 13 bairros
   do DS VII** e tabela de bairros;
 - notas técnicas.
 

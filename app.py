@@ -130,7 +130,7 @@ def geojson_bairros():
 
 
 def mapa_bairros(valores: pd.Series, titulo: str, cor: str):
-    """Mapa de calor dos bairros do DS VII. `valores`: casos por BAIRRO (bairro ausente = 0)."""
+    """Mapa coroplético dos bairros do DS VII (cada bairro com a cor do seu número de casos). `valores`: casos por BAIRRO (bairro ausente = 0)."""
     g = geojson_bairros()
     if g is None:
         st.info("Mapa indisponível: não encontrei assets/ds7.geojson.")
@@ -579,13 +579,14 @@ if tot_enc_not:
                 f'Encerramento oportuno: encerrada em até {agr.PRAZO_ENCERRAMENTO_DIAS} dias após a notificação. '
                 f'As notificações mais recentes ainda estão dentro do prazo.</div>', unsafe_allow_html=True)
 
-# mapa de calor geral: todos os agravos selecionados somados
+# mapa coroplético geral: todos os agravos selecionados somados
 vg = bairro[bairro["AGRAVO"].isin(agravos) & (bairro["ANO"] == ano)]
 if len(vg):
-    st.markdown(f'<div class="subsecao">Onde estão os casos: mapa de calor do DS VII, {ano}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="subsecao">Onde estão os casos: distribuição espacial por bairro, DS VII, {ano}</div>', unsafe_allow_html=True)
     total = vg.groupby("BAIRRO")["PROVAVEIS"].sum(min_count=1)
     PDF["mapa_total"] = total
-    mapa_bairros(total, f"Figura 1.3. Casos prováveis de {' + '.join(a.lower() for a in agravos)} por bairro, {ano}",
+    mapa_bairros(total, f"Figura 1.3. Distribuição espacial dos casos prováveis de {' e '.join(a.lower() for a in agravos)} "
+                        f"por bairro, DS VII, {ano}",
                  COR_PRIMARIA)
     st.markdown('<div class="nota">Quanto mais escuro, mais casos prováveis no bairro. Valores “&lt; 3” de um agravo '
                 'não entram na soma.</div>', unsafe_allow_html=True)
@@ -733,11 +734,11 @@ for n, ag in enumerate(agravos, start=2):
         mostrar(layout(fig, f"Figura {n}.7. Notificações de {ag.lower()} encerradas e sem encerramento, "
                             f"por semana de notificação, {ano}", y="Notificações", altura=360))
 
-    # mapa de calor dos bairros no ano do boletim
+    # mapa coroplético dos bairros no ano do boletim
     vb = bairro[(bairro["AGRAVO"] == ag) & (bairro["ANO"] == ano)].set_index("BAIRRO")["PROVAVEIS"]
     if len(vb):
         PDF["mapas"][ag] = vb
-        mapa_bairros(vb, f"Figura {n}.8. Mapa de calor: casos prováveis de {ag.lower()} por bairro, {ano}", cor)
+        mapa_bairros(vb, f"Figura {n}.8. Distribuição espacial dos casos prováveis de {ag.lower()} por bairro, DS VII, {ano}", cor)
 
     # bairros (últimos 6 anos)
     bb = bairro[(bairro["AGRAVO"] == ag) & bairro["ANO"].between(max(ano_ini, ano - 5), ano)]
@@ -765,6 +766,8 @@ NOTAS = [
     ("Diagrama de controle", "mediana e quartis dos casos prováveis por semana nos anos de referência; o 3º quartil "
                              "é o limite superior esperado."),
     ("Série histórica", f"os {agr.ANOS_GUARDADOS} anos mais recentes de banco. Bancos utilizados: {bancos_txt}."),
+    ("Mapas", "mapas coropléticos: cada bairro recebe uma cor conforme o número de casos prováveis de residentes "
+              "no ano. Mostram números absolutos, sem considerar a população de cada bairro."),
     ("Tabelas anuais", "bairros, perfil, hospitalizações e óbitos, pelo ano da notificação."),
     ("Privacidade", "o boletim usa apenas contagens agregadas; sem nome, endereço ou número de notificação; por bairro, só o número de casos."),
 ]

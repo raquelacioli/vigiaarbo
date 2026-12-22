@@ -123,7 +123,7 @@ def _estilo(ax, x="Semana epidemiológica", y="Casos"):
 
 
 def _mapa(ax, geojson, nomes_poligono, valores, cor, titulo):
-    """Mapa de calor dos bairros do DS VII (valores: casos por BAIRRO)."""
+    """Mapa coroplético dos bairros do DS VII (valores: casos por BAIRRO)."""
     ax.set_title(titulo)
     ax.axis("off")
     if not geojson:
@@ -261,7 +261,8 @@ def gerar_pdf(ctx: dict) -> bytes:
         if ctx.get("mapa_total") is not None:
             ax = p.eixo(0.38, esq=p.esq, larg=0.5)
             _mapa(ax, ctx["geojson"], ctx["nomes_poligono"], ctx["mapa_total"], cor1,
-                  f"Figura 1.3. Casos prováveis de {' + '.join(a.lower() for a in ctx['agravos'])} por bairro, "
+                  f"Figura 1.3. Distribuição espacial dos casos prováveis de "
+                  f"{' e '.join(a.lower() for a in ctx['agravos'])} por bairro, DS VII, "
                   f"{ctx['ano']}")
         p.fechar()
 
@@ -362,7 +363,8 @@ def gerar_pdf(ctx: dict) -> bytes:
             if vb is not None and len(vb):
                 ax = p.eixo(min(0.40, p.y - 0.05), esq=p.esq, larg=0.5)
                 _mapa(ax, ctx["geojson"], ctx["nomes_poligono"], vb, cor,
-                      f"Figura {n}.7. Casos prováveis de {ag.lower()} por bairro, {ano}")
+                      f"Figura {n}.7. Distribuição espacial dos casos prováveis de {ag.lower()} por bairro, "
+                      f"DS VII, {ano}")
             p.fechar()
 
             tb = ctx["tabelas_bairro"].get(ag)
