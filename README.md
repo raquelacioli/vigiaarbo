@@ -136,12 +136,45 @@ Se o VigiaArbo estiver publicado no Streamlit Cloud:
    digitar o e-mail e a senha certos. Quem entrou já pode atualizar, sem segunda senha. Para trocar a senha,
    é só editar os Secrets. Sem esses Secrets (por exemplo, rodando no seu computador), o app abre direto.
    O público vê o boletim pelo PDF no Google Sites, não pelo app.
-2. **O app esquece os dados quando reinicia.** O Streamlit Cloud apaga a pasta `dados/` quando o app reinicia
-   (por inatividade ou quando você muda o código). Por isso existe a **💾 cópia da série (.zip)** (passo 4, item 7):
-   depois de um reinício, envie o .zip mais recente junto com o banco do ano atual e a série volta inteira.
-   Se perder o .zip, envie de novo os bancos dos 5 anos.
+2. **O app esquece os dados quando reinicia, a não ser que a série fique salva no GitHub.** O Streamlit Cloud
+   apaga a pasta `dados/` quando o app reinicia. Para o boletim abrir sempre com os dados, configure uma vez o
+   salvamento automático num repositório **privado** (passo 6.1). Sem ele, depois de um reinício envie o .zip mais
+   recente junto com o banco do ano atual.
 3. Ao fazer upload no app publicado, o banco é processado nos servidores do Streamlit (e apagado em seguida).
    Para que o banco nunca saia do seu computador, use o VigiaArbo localmente (passo 3).
+
+### 6.1 Salvar a série sozinha num repositório privado (uma vez só)
+
+Depois de configurado, cada atualização grava a série (só as contagens, o mesmo conteúdo da cópia .zip, nunca os
+bancos do SINAN) num repositório **privado** do GitHub. Quando o app reinicia, ele busca a série de lá e já abre com
+os dados. O GitHub guarda cada versão, então dá para voltar a uma atualização antiga.
+
+1. **Crie o repositório:** em github.com, clique em **+ ▸ New repository**. Nome: `vigiaarbo-dados`. Marque
+   **Private**. Clique em **Create repository**. (Não coloque nada nele: o app faz isso.)
+2. **Crie a chave de acesso (token):** clique na sua foto ▸ **Settings** ▸ no fim do menu da esquerda,
+   **Developer settings** ▸ **Personal access tokens** ▸ **Fine-grained tokens** ▸ **Generate new token**.
+   - *Token name:* `vigiaarbo-dados`
+   - *Expiration:* escolha **Custom** e uma data perto de 1 ano à frente. Anote a data na agenda: quando vencer,
+     o app avisa e você gera outro igual.
+   - *Repository access:* **Only select repositories** ▸ escolha só o `vigiaarbo-dados`.
+   - *Permissions:* em **Repository permissions**, procure **Contents** e escolha **Read and write**.
+     Não precisa mexer em mais nada.
+   - Clique em **Generate token** e copie o código que começa com `github_pat_`. Ele só aparece uma vez.
+   O token é uma senha: não mande por e-mail, chat ou WhatsApp, e não coloque em nenhum arquivo do GitHub.
+3. **Cole nos Secrets do Streamlit** (o mesmo lugar do login: três pontinhos do app ▸ *Settings* ▸ *Secrets*),
+   embaixo das linhas que já estão lá, e clique em **Save**:
+   ```
+   GITHUB_TOKEN = "cole-aqui-o-codigo-github_pat"
+   GITHUB_REPO_SERIE = "seu-usuario/vigiaarbo-dados"
+   ```
+4. **Primeira gravação:** abra o app, vá em **📥 Atualizar dados**, envie a cópia da série (.zip) mais recente (ou
+   os bancos dos 5 anos) e clique em **Processar**. Deve aparecer "☁️ Série salva no GitHub". A partir daí, é só
+   enviar o banco do ano atual.
+
+Se aparecer **"A série NÃO foi salva no GitHub"**, o boletim foi atualizado mas não ficou guardado: baixe a cópia
+(.zip) na hora e veja o motivo na mensagem (token vencido, repositório público ou sem permissão). Por segurança o app
+nunca grava num repositório público e nunca troca a série salva por uma vazia. Continue guardando a cópia .zip de vez
+em quando, como reserva.
 
 ### 7. Guardar o código no GitHub (opcional)
 

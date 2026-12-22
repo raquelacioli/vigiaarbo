@@ -8,10 +8,13 @@ temporária e descartados; ficam salvas apenas as contagens em dados/, sem dados
 Rodar (dentro da pasta vigiaarbo):
     streamlit run app.py
 """
+import base64
 import hmac
 import json
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -248,6 +251,100 @@ def exigir_login():
 exigir_login()
 
 
+# ------------------------------------------------------------------ série salva no GitHub (repositório privado)
+# O Streamlit Cloud apaga a pasta dados/ quando o app reinicia. Para o boletim abrir sempre com os dados, a série
+# (só as contagens, o mesmo conteúdo da cópia .zip) é guardada num repositório PRIVADO do GitHub, separado do
+# código. Secrets usados: GITHUB_TOKEN (token com acesso só a esse repositório) e GITHUB_REPO_SERIE
+# (ex.: "usuario/vigiaarbo-dados"). Sem esses Secrets, nada muda: vale só a cópia .zip.
+ARQ_SERIE_NUVEM = "vigiaarbo_serie.zip"
+
+
+class NuvemErro(Exception):
+    pass
+
+
+def _nuvem_cfg():
+    tok, repo = segredo("GITHUB_TOKEN"), segredo("GITHUB_REPO_SERIE")
+    if not (tok and repo):
+        return None
+    repo = str(repo).strip().removeprefix("https://github.com/").strip("/")
+    return str(tok).strip(), repo, str(segredo("GITHUB_API_URL") or "https://api.github.com").rstrip("/")
+
+
+def _nuvem_req(metodo, caminho, corpo=None, bruto=False):
+    tok, repo, api = _nuvem_cfg()
+    req = urllib.request.Request(
+        f"{api}/repos/{repo}{caminho}", method=metodo,
+        data=json.dumps(corpo).encode() if corpo is not None else None,
+        headers={"Authorization": f"Bearer {tok}", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "vigiaarbo",
+                 "Accept": "application/vnd.github.raw+json" if bruto else "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            dados = r.read()
+            return dados if bruto else json.loads(dados or b"{}")
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        if e.code == 401:
+            raise NuvemErro("o token do GitHub foi recusado (pode ter vencido). Gere um novo e troque nos Secrets.")
+        if e.code == 403:
+            raise NuvemErro("o token do GitHub não tem permissão de escrita (Contents: Read and write) "
+                            "nesse repositório.")
+        raise NuvemErro(f"o GitHub respondeu com erro {e.code}.")
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise NuvemErro(f"não consegui falar com o GitHub ({e}).")
+
+
+def _nuvem_repo():
+    r = _nuvem_req("GET", "")
+    if r is None:
+        raise NuvemErro(f"não encontrei o repositório {_nuvem_cfg()[1]}, ou o token não tem acesso a ele.")
+    if not r.get("private", False):
+        raise NuvemErro(f"o repositório {_nuvem_cfg()[1]} está PÚBLICO. Por segurança a série não é usada nem "
+                        "salva nele. Deixe-o privado (Settings ▸ Change visibility).")
+    return r
+
+
+def nuvem_baixar():
+    """Devolve o .zip da série salvo no repositório, ou None se ainda não houver nenhum."""
+    _nuvem_repo()
+    return _nuvem_req("GET", f"/contents/{ARQ_SERIE_NUVEM}", bruto=True)
+
+
+def nuvem_salvar(conteudo: bytes, descricao: str):
+    t, _ = agr.serie_de_zip(conteudo)
+    if t["casos_semana"].empty:  # nunca troca a série salva por uma vazia
+        raise NuvemErro("a série está vazia; não salvei para não apagar a que já está guardada.")
+    _nuvem_repo()
+    atual = _nuvem_req("GET", f"/contents/{ARQ_SERIE_NUVEM}")
+    corpo = {"message": f"VigiaArbo: {descricao}", "content": base64.b64encode(conteudo).decode()}
+    if atual and atual.get("sha"):
+        corpo["sha"] = atual["sha"]
+    _nuvem_req("PUT", f"/contents/{ARQ_SERIE_NUVEM}", corpo)
+
+
+def restaurar_da_nuvem():
+    """Ao abrir o app sem dados (depois de um reinício), busca a série salva no repositório."""
+    if not _nuvem_cfg() or (DADOS / "casos_semana.csv").exists() or st.session_state.get("nuvem_tentou"):
+        return
+    st.session_state["nuvem_tentou"] = True
+    try:
+        with st.spinner("Buscando a série salva..."):
+            z = nuvem_baixar()
+        if z:
+            t, i = agr.serie_de_zip(z)
+            agr.salvar_tabelas(t, DADOS, i)
+            st.cache_data.clear()
+    except Exception as e:  # noqa: BLE001
+        st.session_state["nuvem_erro_abrir"] = str(e)
+
+
+restaurar_da_nuvem()
+if st.session_state.get("nuvem_erro_abrir") and not (DADOS / "casos_semana.csv").exists():
+    st.error(f"⚠️ Não consegui buscar a série salva no GitHub: {st.session_state['nuvem_erro_abrir']} "
+             "Enquanto isso, você pode enviar a cópia da série (.zip) em 📥 Atualizar dados.")
+
+
 def area_atualizacao():
     """Upload dos bancos. O banco bruto só existe numa pasta temporária durante o processamento."""
     with st.sidebar.expander("📥 Atualizar dados", expanded=False):
@@ -269,6 +366,18 @@ def area_atualizacao():
             try:
                 with st.spinner("Processando..."):
                     tabelas, info = agr.carregar_tabelas(DADOS), agr.ler_info(DADOS)
+                    # 0) se o app está sem dados, busca antes a série salva no GitHub, para não sobrescrevê-la
+                    #    só com o banco novo. Se não conseguir, só segue se veio a cópia .zip.
+                    if tabelas["casos_semana"].empty and _nuvem_cfg():
+                        try:
+                            z = nuvem_baixar()
+                        except NuvemErro as e:
+                            if not any(f.name.lower().endswith(".zip") for f in arquivos):
+                                raise NuvemErro(f"{e} Para não perder a série salva, não atualizei. Corrija isso ou "
+                                                "envie junto a cópia da série (.zip).")
+                            z = None
+                        if z:
+                            tabelas, info = agr.serie_de_zip(z)
                     # 1) cópia da série guardada no computador (.zip), se veio
                     for f in [f for f in arquivos if f.name.lower().endswith(".zip")]:
                         t, i = agr.serie_de_zip(f.getvalue())
@@ -292,6 +401,15 @@ def area_atualizacao():
                     # 3) só os 5 anos mais recentes
                     tabelas, info, removidos = agr.manter_ultimos_anos(tabelas, info)
                     agr.salvar_tabelas(tabelas, DADOS, info)
+                    nuvem = None
+                    if _nuvem_cfg():
+                        try:
+                            nomes = ", ".join(f.name for f in arquivos)
+                            nuvem_salvar(agr.serie_em_zip(DADOS), f"atualização em {date.today():%d/%m/%Y} ({nomes})"[:200])
+                            nuvem = "ok"
+                        except Exception as e:  # noqa: BLE001
+                            nuvem = str(e)
+                    st.session_state["nuvem_salvou"] = nuvem
                 st.session_state["ultima_atualizacao"] = (res, msgs, removidos)
                 st.cache_data.clear()
                 st.rerun()
@@ -300,6 +418,12 @@ def area_atualizacao():
         if "ultima_atualizacao" in st.session_state:
             res, msgs, removidos = st.session_state["ultima_atualizacao"]
             st.success("Boletim atualizado.")
+            nuvem = st.session_state.get("nuvem_salvou")
+            if nuvem == "ok":
+                st.success("☁️ Série salva no GitHub. O boletim vai abrir com estes dados, mesmo depois de reiniciar.")
+            elif nuvem:
+                st.error(f"⚠️ A série NÃO foi salva no GitHub: {nuvem} Baixe agora a cópia da série (.zip) "
+                         "abaixo e guarde no seu computador.")
             if len(res):
                 st.dataframe(res, hide_index=True)
             if removidos:
@@ -312,7 +436,8 @@ def area_atualizacao():
                                file_name=f"vigiaarbo_serie_{date.today():%Y-%m-%d}.zip", mime="application/zip",
                                help="Só contagens, sem dados pessoais. Guarde no seu computador e envie de novo "
                                     "junto com o banco novo se o app tiver sido reiniciado.")
-            st.caption("Depois de cada atualização, baixe a cópia da série e guarde no seu computador.")
+            st.caption("Depois de cada atualização, baixe a cópia da série e guarde no seu computador."
+                       + (" Ela também fica salva sozinha no repositório privado do GitHub." if _nuvem_cfg() else ""))
 
 
 area_atualizacao()
