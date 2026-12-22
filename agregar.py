@@ -47,12 +47,15 @@ AGRAVOS = {"A90": "Dengue", "A920": "Chikungunya", "A928": "Zika"}
 # Supressão de números pequenos na tabela por bairro (evita identificação indireta)
 MINIMO_PUBLICAVEL = 3
 
-TABELAS = ["casos_semana", "casos_bairro_ano", "indicadores_ano", "perfil_ano"]
+TABELAS = ["casos_semana", "casos_bairro_ano", "indicadores_ano", "perfil_ano", "encerramento_semana"]
+
+# Prazo para encerrar a investigação (dengue, chikungunya e zika: 60 dias após a notificação)
+PRAZO_ENCERRAMENTO_DIAS = 60
 
 COLUNAS_USADAS = [
     "NU_ANO", "NU_NOTIFIC", "ID_AGRAVO", "ID_MUNICIP", "DT_NOTIFIC", "SEM_NOT", "DT_SIN_PRI", "SEM_PRI",
     "ID_MN_RESI", "NM_BAIRRO", "ID_UNIDADE", "CLASSI_FIN",
-    "EVOLUCAO", "HOSPITALIZ", "NU_IDADE_N", "CS_SEXO",
+    "EVOLUCAO", "HOSPITALIZ", "NU_IDADE_N", "CS_SEXO", "DT_ENCERRA",
 ]
 
 FAIXAS = [(0, 1, "< 1"), (1, 5, "1 a 4"), (5, 10, "5 a 9"), (10, 15, "10 a 14"), (15, 20, "15 a 19"),
@@ -218,6 +221,11 @@ def tratar(df: pd.DataFrame, filtro: str = "bairro") -> pd.DataFrame:
     df["OBITO"] = num("EVOLUCAO").eq(2)                                # óbito pelo agravo
     df["OBITO_INVEST"] = num("EVOLUCAO").eq(4)                         # óbito em investigação
     df["HOSPITALIZADO"] = num("HOSPITALIZ").eq(1)
+    # Encerramento da investigação (DT_ENCERRA preenchida) e se foi em até 60 dias da notificação
+    dt_enc = pd.to_datetime(df["DT_ENCERRA"], errors="coerce", dayfirst=True, format="mixed")
+    dt_not = pd.to_datetime(df["DT_NOTIFIC"], errors="coerce", dayfirst=True, format="mixed")
+    df["ENCERRADO"] = dt_enc.notna()
+    df["ENC_OPORTUNO"] = df["ENCERRADO"] & ((dt_enc - dt_not).dt.days <= PRAZO_ENCERRAMENTO_DIAS)
     # NU_IDADE_N do SINAN: 4xxx = anos; 3xxx, 2xxx, 1xxx = meses, dias, horas (menor de 1 ano)
     idade = num("NU_IDADE_N")
     anos = idade.where(idade >= 4000) - 4000
@@ -230,7 +238,8 @@ def tratar(df: pd.DataFrame, filtro: str = "bairro") -> pd.DataFrame:
     df = df.dropna(subset=["ANO_BANCO"])
     df["ANO_BANCO"] = df["ANO_BANCO"].astype(int)
     return df[["AGRAVO", "ANO_BANCO", "SE_SINTOMAS", "SE_NOTIFICACAO", "BAIRRO", "CLASSIFICACAO",
-               "GRAVE", "OBITO", "OBITO_INVEST", "HOSPITALIZADO", "FAIXA_ETARIA", "SEXO"]]
+               "GRAVE", "OBITO", "OBITO_INVEST", "HOSPITALIZADO", "FAIXA_ETARIA", "SEXO",
+               "ENCERRADO", "ENC_OPORTUNO"]]
 
 
 def agregar(df: pd.DataFrame) -> dict[str, pd.DataFrame]:
@@ -266,7 +275,17 @@ def agregar(df: pd.DataFrame) -> dict[str, pd.DataFrame]:
 
     # Perfil dos casos prováveis por ano: faixa etária e sexo (sem local nem data)
     perfil = p.groupby(["AGRAVO", "ANO", "FAIXA_ETARIA", "SEXO"]).size().rename("CASOS").reset_index()
-    return dict(zip(TABELAS, (semana, bairro, indic, perfil)))
+
+    # Encerramento das investigações por semana de notificação (todas as notificações)
+    e = df.dropna(subset=["SE_NOTIFICACAO"]).copy()
+    e["ANO"] = (e["SE_NOTIFICACAO"] // 100).astype(int)
+    e["SEMANA"] = (e["SE_NOTIFICACAO"] % 100).astype(int)
+    e["SEM_ENC"] = ~e["ENCERRADO"]
+    encerr = (e.groupby(["AGRAVO", "ANO_BANCO", "ANO", "SEMANA"])
+                .agg(NOTIFICADOS=("ENCERRADO", "size"), ENCERRADOS=("ENCERRADO", "sum"),
+                     SEM_ENCERRAMENTO=("SEM_ENC", "sum"), ENCERRADOS_OPORTUNO=("ENC_OPORTUNO", "sum"))
+                .reset_index())
+    return dict(zip(TABELAS, (semana, bairro, indic, perfil, encerr)))
 
 
 def resumo(df: pd.DataFrame) -> pd.DataFrame:
@@ -292,7 +311,7 @@ def mesclar(antigas: dict[str, pd.DataFrame], novas: dict[str, pd.DataFrame]) ->
         if velha.empty:
             out[nome] = nova
             continue
-        col_ano = "ANO_BANCO" if nome == "casos_semana" else "ANO"
+        col_ano = "ANO_BANCO" if "ANO_BANCO" in nova else "ANO"
         if col_ano not in velha:  # tabela antiga, de antes desta versão
             out[nome] = nova
             continue

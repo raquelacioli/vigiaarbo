@@ -10,7 +10,7 @@ O boletim tem:
 - capa, destaques e textos automáticos;
 - cenário geral;
 - uma seção por agravo (dengue, chikungunya e zika), com diagrama de controle, comparação com os anos anteriores,
-  mapa de calor por semana, série histórica, pirâmide etária, classificação final, **mapa de calor dos 13 bairros
+  mapa de calor por semana, série histórica, pirâmide etária, classificação final, **notificações encerradas e sem encerramento**, **mapa de calor dos 13 bairros
   do DS VII** e tabela de bairros;
 - notas técnicas.
 
@@ -22,7 +22,7 @@ vigiaarbo/
 ├── agregar.py             lê os bancos do SINAN e gera as contagens
 ├── requirements.txt       bibliotecas
 ├── assets/
-│   ├── ds7.geojson        contorno dos 13 bairros do DS VII
+│   ├── ds7.geojson        contorno dos 13 bairros do DS VII (também funciona na raiz, ao lado do app.py)
 │   └── poligonos_ds7_numerados.png
 └── dados/                 criada sozinha: as contagens (sem dados pessoais)
 ```
@@ -93,7 +93,24 @@ Para **apresentar**, feche a barra lateral e use tela cheia (F11 no Windows, Ctr
 Para gerar **PDF**, use Ctrl+P (Cmd+P no Mac) ▸ "Salvar como PDF", com "Gráficos de plano de fundo" marcado.
 A barra lateral não sai na impressão.
 
-### 6. Guardar o código no GitHub (opcional)
+### 6. Usar no Streamlit Community Cloud
+
+Se o VigiaArbo estiver publicado no Streamlit Cloud:
+
+1. **Defina uma senha para a atualização.** No painel do app em share.streamlit.io, abra *Settings ▸ Secrets* e
+   coloque:
+   ```
+   SENHA_BOLETIM = "uma-senha-forte"
+   ```
+   Com isso, a área **📥 Atualizar dados** só aceita envio de quem souber a senha. Sem ela, qualquer pessoa com o link
+   poderia enviar bancos e trocar os números do boletim.
+2. **As contagens não ficam guardadas para sempre.** A pasta `dados/` do Streamlit Cloud é apagada quando o app
+   reinicia (por inatividade ou quando você muda o código). Depois de um reinício, envie de novo os bancos dos
+   5 anos anteriores e do ano atual.
+3. Ao fazer upload no app publicado, o banco é processado nos servidores do Streamlit (e apagado em seguida).
+   Para que o banco nunca saia do seu computador, use o VigiaArbo localmente (passo 3).
+
+### 7. Guardar o código no GitHub (opcional)
 
 Se quiser versionar o VigiaArbo, crie um repositório **privado** novo chamado `vigiaarbo`, separado do monitora-arbo.
 O `.gitignore` já impede que bancos (`.dbf`, `.dbt`, `.xls`, `.xlsx`, `.ods`), arquivos `.csv` e a pasta `dados/`
@@ -120,6 +137,10 @@ casos aparecem na tabela de bairros, mas não no mapa.
   - **Caso provável** é todo caso, exceto os descartados.
 - **Dengue grave:** `CLASSI_FIN` 11 (com sinais de alarme) e 12 (grave).
 - **Óbitos:** `EVOLUCAO` 2 (pelo agravo) e 4 (em investigação). Hospitalização: `HOSPITALIZ` = 1.
+- **Encerramento:** notificação *encerrada* tem `DT_ENCERRA` preenchida; *sem encerramento*, vazia. *Encerramento
+  oportuno*: encerrada em até 60 dias após `DT_NOTIFIC` (`PRAZO_ENCERRAMENTO_DIAS` em `agregar.py`). Contado pela
+  semana de notificação, com todas as notificações (inclusive descartadas). Para ver o encerramento de um ano, o banco
+  daquele ano precisa ter sido enviado com esta versão.
 - **Tabelas anuais** (bairros, mapa, perfil, hospitalizações e óbitos): pelo ano da notificação (ano do banco).
 - **Diagrama de controle:** mediana e quartis dos casos prováveis por semana nos anos de referência. O 3º quartil é
   o limite superior.

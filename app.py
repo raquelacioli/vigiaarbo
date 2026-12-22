@@ -8,6 +8,7 @@ temporária e descartados; ficam salvas apenas as contagens em dados/, sem dados
 Rodar (dentro da pasta vigiaarbo):
     streamlit run app.py
 """
+import hmac
 import json
 import sys
 import tempfile
@@ -24,7 +25,9 @@ import agregar as agr  # noqa: E402  (funções de leitura e agregação do SINA
 
 DADOS = PASTA_APP / "dados"
 ANOS_SERIE = 5
-GEOJSON_DS7 = PASTA_APP / "assets" / "ds7.geojson"   # contorno dos 13 bairros do DS VII
+# Contorno dos 13 bairros do DS VII: em assets/ ou na mesma pasta do app.py
+GEOJSON_DS7 = next((c for c in (PASTA_APP / "assets" / "ds7.geojson", PASTA_APP / "ds7.geojson") if c.exists()),
+                   PASTA_APP / "assets" / "ds7.geojson")
 
 # Nome de cada polígono do ds7.geojson, na ordem em que aparecem no arquivo (1 a 13).
 # Veja a imagem assets/poligonos_ds7_numerados.png e escreva o nome do bairro de cada número,
@@ -108,13 +111,14 @@ def mapa_bairros(valores: pd.Series, titulo: str, cor: str):
              ("0" if v is None or pd.isna(v) else fmt(v)) for nm, v in zip(nomes, z)]
     z = [0 if v is None or pd.isna(v) else float(v) for v in z]
     zmax = max(max(z), 1)
-    escala = [[0, "#fde9dc"], [1, cor]]
+    claro = _mistura("#ffffff", cor, 0.12)   # mesma cor, bem clara: poucos casos
+    escala = [[0, claro], [1, cor]]
     areas = [_area(f["geometry"]) for f in g["features"]]
     grande = [a > 0.04 * sum(areas) for a in areas]
     # Desenho em eixos simples (sem mapa de fundo e sem baixar nada da internet)
     fig = go.Figure()
     for f, nm, v, t, gr in zip(g["features"], nomes, z, texto, grande):
-        cor_b = "#eeeeee" if v == 0 else _mistura("#fde9dc", cor, v / zmax)
+        cor_b = "#eeeeee" if v == 0 else _mistura(claro, cor, v / zmax)
         for anel in _aneis(f["geometry"]):
             xs, ys = zip(*[(c[0], c[1]) for c in anel])
             fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", fill="toself", fillcolor=cor_b,
@@ -175,12 +179,28 @@ def _centro(geom):
 def carregar():
     t = agr.carregar_tabelas(DADOS)
     return (t["casos_semana"], t["casos_bairro_ano"], t["indicadores_ano"], t["perfil_ano"],
-            agr.ler_info(DADOS))
+            t["encerramento_semana"], agr.ler_info(DADOS))
+
+
+def segredo(nome):
+    try:
+        return st.secrets.get(nome)
+    except Exception:  # noqa: BLE001  (sem secrets configurados)
+        return None
 
 
 def area_atualizacao():
     """Upload dos bancos. O banco bruto só existe numa pasta temporária durante o processamento."""
     with st.sidebar.expander("📥 Atualizar dados", expanded=False):
+        # Se SENHA_BOLETIM estiver nos secrets (obrigatório no Streamlit Cloud), só atualiza quem souber a senha
+        senha_ok = segredo("SENHA_BOLETIM")
+        if senha_ok:
+            senha = st.text_input("Senha", type="password")
+            if not senha:
+                return
+            if not hmac.compare_digest(senha.encode(), str(senha_ok).encode()):
+                st.error("Senha incorreta.")
+                return
         st.caption("Envie o banco do ano mais recente para atualizar. Os anos anteriores ficam guardados: "
                    "cada banco substitui só o seu agravo e ano.")
         arquivos = st.file_uploader("Bancos do SINAN (.dbf, .xls, .xlsx ou .ods)",
@@ -213,7 +233,7 @@ def area_atualizacao():
 
 
 area_atualizacao()
-semana, bairro, indic, perfil, info = carregar()
+semana, bairro, indic, perfil, encerr, info = carregar()
 if semana.empty:
     st.info("O boletim ainda não tem dados. Use **📥 Atualizar dados** na barra lateral para enviar os bancos do SINAN.")
     st.stop()
@@ -222,7 +242,7 @@ if "ANO_BANCO" in semana:
 
 
 def nome_bairro(b):
-    pequenas = {"Da", "De", "Do", "Das", "Dos", "E"}
+    pequenas = {"Da", "De", "Do", "Das", "Dos", "E", "Na", "No"}
     return " ".join(w.lower() if w in pequenas and i else w for i, w in enumerate(str(b).title().split()))
 
 
@@ -344,6 +364,12 @@ for ag in agravos:
         graves=g("GRAVES"), hosp=g("HOSPITALIZADOS"), obitos=g("OBITOS"), obitos_inv=g("OBITOS_INVESTIGACAO"),
     )
     res[ag]["desc"] = res[ag]["notif"] - res[ag]["prov"]
+    # encerramento das investigações: notificações do ano até a SE, pela semana de notificação
+    e = (encerr[(encerr["AGRAVO"] == ag) & (encerr["ANO"] == ano) & (encerr["SEMANA"] <= se)]
+         if not encerr.empty else pd.DataFrame())
+    soma = lambda c, e=e: int(e[c].sum()) if len(e) else 0
+    res[ag].update(enc_not=soma("NOTIFICADOS"), enc=soma("ENCERRADOS"), sem_enc=soma("SEM_ENCERRAMENTO"),
+                   enc_op=soma("ENCERRADOS_OPORTUNO"), enc_sem=e)
 
 # ------------------------------------------------------------------ destaques
 st.markdown('<div class="secao">Destaques</div>', unsafe_allow_html=True)
@@ -356,6 +382,12 @@ tot_ob = sum(res[a]["obitos"] for a in agravos)
 tot_inv = sum(res[a]["obitos_inv"] for a in agravos)
 cards += (f'<div class="card" style="--c:#555"><div class="rot">Óbitos confirmados</div>'
           f'<div class="val">{fmt(tot_ob)}</div><div class="det">{fmt(tot_inv)} em investigação</div></div>')
+tot_enc_not = sum(res[a]["enc_not"] for a in agravos)
+if tot_enc_not:
+    tot_sem = sum(res[a]["sem_enc"] for a in agravos)
+    cards += (f'<div class="card" style="--c:#6a4ce2"><div class="rot">Sem encerramento</div>'
+              f'<div class="val">{fmt(tot_sem)}</div><div class="det">{tot_sem / tot_enc_not * 100:.0f}% das '
+              f'{fmt(tot_enc_not)} notificações</div></div>')
 st.markdown(f'<div class="cards">{cards}</div>', unsafe_allow_html=True)
 
 itens = []
@@ -369,6 +401,9 @@ for ag in agravos:
         frase += f"; {len(r['acima'])} semana(s) acima do limite superior do diagrama de controle"
     elif r["q3"] is not None:
         frase += "; curva dentro do esperado no diagrama de controle"
+    if r["enc_not"]:
+        frase += (f"; {fmt(r['sem_enc'])} notificações ainda sem encerramento "
+                  f"({r['sem_enc'] / r['enc_not'] * 100:.0f}%)")
     itens.append(frase + ".")
 st.markdown('<div class="destaque"><ul>' + "".join(f"<li>{i}</li>" for i in itens) + "</ul></div>",
             unsafe_allow_html=True)
@@ -410,6 +445,34 @@ st.markdown(f'<div class="subsecao">Tabela 1. Resumo por agravo, SE 1 a {se} de 
 st.dataframe(tab, width="stretch")
 st.markdown('<div class="nota">Hospitalizações e óbitos referem-se ao ano inteiro, entre os casos prováveis.</div>',
             unsafe_allow_html=True)
+
+# encerramento das investigações
+if tot_enc_not:
+    pct = lambda a, b: f"{a / b * 100:.1f}%".replace(".", ",") if b else "-"
+    tab_e = pd.DataFrame({
+        "Notificações": [fmt(res[a]["enc_not"]) for a in agravos],
+        "Encerradas": [fmt(res[a]["enc"]) for a in agravos],
+        "Sem encerramento": [fmt(res[a]["sem_enc"]) for a in agravos],
+        "% encerradas": [pct(res[a]["enc"], res[a]["enc_not"]) for a in agravos],
+        f"Encerradas em até {agr.PRAZO_ENCERRAMENTO_DIAS} dias": [fmt(res[a]["enc_op"]) for a in agravos],
+        f"% encerramento oportuno": [pct(res[a]["enc_op"], res[a]["enc_not"]) for a in agravos],
+    }, index=agravos)
+    st.markdown(f'<div class="subsecao">Tabela 1.1. Encerramento das investigações, notificações da SE 1 a {se} '
+                f'de {ano}</div>', unsafe_allow_html=True)
+    st.dataframe(tab_e, width="stretch")
+    st.markdown(f'<div class="nota">Encerrada: notificação com data de encerramento (DT_ENCERRA) preenchida. '
+                f'Encerramento oportuno: encerrada em até {agr.PRAZO_ENCERRAMENTO_DIAS} dias após a notificação. '
+                f'As notificações mais recentes ainda estão dentro do prazo.</div>', unsafe_allow_html=True)
+
+# mapa de calor geral: todos os agravos selecionados somados
+vg = bairro[bairro["AGRAVO"].isin(agravos) & (bairro["ANO"] == ano)]
+if len(vg):
+    st.markdown(f'<div class="subsecao">Onde estão os casos: mapa de calor do DS VII, {ano}</div>', unsafe_allow_html=True)
+    total = vg.groupby("BAIRRO")["PROVAVEIS"].sum(min_count=1)
+    mapa_bairros(total, f"Figura 1.3. Casos prováveis de {' + '.join(a.lower() for a in agravos)} por bairro, {ano}",
+                 COR_PRIMARIA)
+    st.markdown('<div class="nota">Quanto mais escuro, mais casos prováveis no bairro. Valores “&lt; 3” de um agravo '
+                'não entram na soma.</div>', unsafe_allow_html=True)
 
 # ------------------------------------------------------------------ uma seção por agravo
 for n, ag in enumerate(agravos, start=2):
@@ -537,10 +600,22 @@ for n, ag in enumerate(agravos, start=2):
         mostrar(layout(fig, f"Figura {n}.6. Notificações por classificação final", x="Ano",
                        y="Notificações", altura=420))
 
+    # encerramento por semana de notificação
+    e = r["enc_sem"]
+    if len(e):
+        e = e.groupby("SEMANA")[["ENCERRADOS", "SEM_ENCERRAMENTO"]].sum().reindex(range(1, se + 1), fill_value=0)
+        fig = go.Figure()
+        for col, nome, c in (("ENCERRADOS", "Encerradas", cor), ("SEM_ENCERRAMENTO", "Sem encerramento", "#c8c8c8")):
+            fig.add_trace(go.Bar(x=e.index, y=e[col], name=nome, marker=dict(color=c, line=dict(color="white", width=0.5)),
+                                 hovertemplate=f"{nome}: %{{y}}<extra></extra>"))
+        fig.update_layout(barmode="stack", bargap=0.15)
+        mostrar(layout(fig, f"Figura {n}.7. Notificações de {ag.lower()} encerradas e sem encerramento, "
+                            f"por semana de notificação, {ano}", y="Notificações", altura=360))
+
     # mapa de calor dos bairros no ano do boletim
     vb = bairro[(bairro["AGRAVO"] == ag) & (bairro["ANO"] == ano)].set_index("BAIRRO")["PROVAVEIS"]
     if len(vb):
-        mapa_bairros(vb, f"Figura {n}.7. Mapa de calor: casos prováveis de {ag.lower()} por bairro, {ano}", cor)
+        mapa_bairros(vb, f"Figura {n}.8. Mapa de calor: casos prováveis de {ag.lower()} por bairro, {ano}", cor)
 
     # bairros (últimos 6 anos)
     bb = bairro[(bairro["AGRAVO"] == ag) & bairro["ANO"].between(max(ano_ini, ano - 5), ano)]
