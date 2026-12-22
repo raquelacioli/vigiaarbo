@@ -45,9 +45,12 @@ UNIDADES_DSVII: list[str] = []
 AGRAVOS = {"A90": "Dengue", "A920": "Chikungunya", "A928": "Zika"}
 
 # Supressão de números pequenos na tabela por bairro (evita identificação indireta)
-MINIMO_PUBLICAVEL = 3
 
 TABELAS = ["casos_semana", "casos_bairro_ano", "indicadores_ano", "perfil_ano", "encerramento_semana"]
+
+# Tamanho da série histórica guardada: os 5 anos de banco mais recentes (ex.: 2022 a 2026).
+# Quando entra um ano novo (2027), o mais antigo (2022) sai sozinho.
+ANOS_GUARDADOS = 5
 
 # Prazo para encerrar a investigação (dengue, chikungunya e zika: 60 dias após a notificação)
 PRAZO_ENCERRAMENTO_DIAS = 60
@@ -261,9 +264,9 @@ def agregar(df: pd.DataFrame) -> dict[str, pd.DataFrame]:
     bairro = (d.groupby(["AGRAVO", "ANO", "BAIRRO"])
                 .agg(NOTIFICADOS=("CLASSIFICACAO", "size"), PROVAVEIS=("PROVAVEL", "sum"))
                 .reset_index())
-    # Supressão de valores pequenos (aparece como "< 3" no boletim)
+    # Número exato de casos por bairro (sem supressão de valores pequenos, decisão da vigilância do DS VII)
     for c in ("NOTIFICADOS", "PROVAVEIS"):
-        bairro[c] = bairro[c].astype("Int64").mask(bairro[c].between(1, MINIMO_PUBLICAVEL - 1))
+        bairro[c] = bairro[c].astype("Int64")
 
     # Indicadores anuais (gravidade, hospitalização e óbitos). Só por ano, sem semana nem
     # bairro, para que um óbito ou internação não possa ser associado a uma pessoa.
@@ -318,6 +321,52 @@ def mesclar(antigas: dict[str, pd.DataFrame], novas: dict[str, pd.DataFrame]) ->
         fica = ~pd.Series([(a, int(y)) in chaves for a, y in zip(velha["AGRAVO"], velha[col_ano])], index=velha.index)
         out[nome] = pd.concat([velha[fica], nova], ignore_index=True)
     return out
+
+
+def manter_ultimos_anos(tabelas: dict[str, pd.DataFrame], info: dict | None = None,
+                        n: int = ANOS_GUARDADOS) -> tuple[dict[str, pd.DataFrame], dict | None, list[int]]:
+    """Mantém só os n anos de banco mais recentes. Devolve (tabelas, info, anos removidos)."""
+    sem = tabelas.get("casos_semana", pd.DataFrame())
+    if sem.empty or "ANO_BANCO" not in sem:
+        return tabelas, info, []
+    anos = sorted(int(a) for a in sem["ANO_BANCO"].unique())
+    if len(anos) <= n:
+        return tabelas, info, []
+    corte = max(anos) - n + 1
+    removidos = [a for a in anos if a < corte]
+    out = {}
+    for nome, t in tabelas.items():
+        col = "ANO_BANCO" if "ANO_BANCO" in t else ("ANO" if "ANO" in t else None)
+        out[nome] = t[t[col] >= corte].reset_index(drop=True) if col and not t.empty else t
+    if info and isinstance(info.get("bancos"), dict):
+        info = dict(info, bancos={k: v for k, v in info["bancos"].items() if int(k.split()[-1]) >= corte})
+    return out, info, removidos
+
+
+def serie_em_zip(pasta: Path = PASTA_SAIDA) -> bytes:
+    """Cópia da série (só contagens) num .zip, para guardar no computador e reenviar quando preciso."""
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for nome in TABELAS + ["atualizacao"]:
+            arq = Path(pasta) / (f"{nome}.csv" if nome != "atualizacao" else "atualizacao.json")
+            if arq.exists():
+                z.write(arq, arq.name)
+    return buf.getvalue()
+
+
+def serie_de_zip(conteudo: bytes) -> tuple[dict[str, pd.DataFrame], dict]:
+    """Lê a cópia da série gerada por serie_em_zip."""
+    import io
+    import zipfile
+    with zipfile.ZipFile(io.BytesIO(conteudo)) as z:
+        nomes = set(z.namelist())
+        if "casos_semana.csv" not in nomes:
+            raise ValueError("Este .zip não é uma cópia da série do VigiaArbo.")
+        tabelas = {n: (pd.read_csv(z.open(f"{n}.csv")) if f"{n}.csv" in nomes else pd.DataFrame()) for n in TABELAS}
+        info = json.loads(z.read("atualizacao.json").decode("utf-8")) if "atualizacao.json" in nomes else {}
+    return tabelas, info
 
 
 def salvar_tabelas(tabelas: dict[str, pd.DataFrame], pasta: Path = PASTA_SAIDA, info: dict | None = None) -> list[Path]:
@@ -375,7 +424,11 @@ def main() -> None:
     novas, res, msgs = processar(arquivos, filtro=args.filtro)
     print("\n".join(msgs))
     tabelas = novas if args.refazer else mesclar(carregar_tabelas(), novas)
-    salvar_tabelas(tabelas, info=info_atualizacao(res, None if args.refazer else ler_info()))
+    info = info_atualizacao(res, None if args.refazer else ler_info())
+    tabelas, info, removidos = manter_ultimos_anos(tabelas, info)
+    salvar_tabelas(tabelas, info=info)
+    if removidos:
+        print(f"Anos retirados da série (mais antigos que {ANOS_GUARDADOS} anos): {removidos}")
     print("\n" + res.to_string(index=False))
     print(f"\nTabelas salvas em {PASTA_SAIDA} (sem dados de identificação).")
 

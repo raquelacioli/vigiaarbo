@@ -22,6 +22,7 @@ import streamlit as st
 PASTA_APP = Path(__file__).resolve().parent
 sys.path.insert(0, str(PASTA_APP))
 import agregar as agr  # noqa: E402  (funções de leitura e agregação do SINAN, deste mesmo módulo)
+import pdf_boletim  # noqa: E402
 
 DADOS = PASTA_APP / "dados"
 ANOS_SERIE = 5
@@ -100,15 +101,14 @@ def geojson_bairros():
 
 
 def mapa_bairros(valores: pd.Series, titulo: str, cor: str):
-    """Mapa de calor dos bairros do DS VII. `valores`: casos por BAIRRO (NaN = 1 ou 2 casos, ocultados)."""
+    """Mapa de calor dos bairros do DS VII. `valores`: casos por BAIRRO (bairro ausente = 0)."""
     g = geojson_bairros()
     if g is None:
         st.info("Mapa indisponível: não encontrei assets/ds7.geojson.")
         return
     nomes = [f["properties"]["BAIRRO"] for f in g["features"]]
     z = [valores.get(nm) for nm in nomes]
-    texto = ["< 3" if (v is None or pd.isna(v)) and nm in valores.index else
-             ("0" if v is None or pd.isna(v) else fmt(v)) for nm, v in zip(nomes, z)]
+    texto = ["0" if v is None or pd.isna(v) else fmt(v) for v in z]
     z = [0 if v is None or pd.isna(v) else float(v) for v in z]
     zmax = max(max(z), 1)
     claro = _mistura("#ffffff", cor, 0.12)   # mesma cor, bem clara: poucos casos
@@ -201,41 +201,66 @@ def area_atualizacao():
             if not hmac.compare_digest(senha.encode(), str(senha_ok).encode()):
                 st.error("Senha incorreta.")
                 return
-        st.caption("Envie o banco do ano mais recente para atualizar. Os anos anteriores ficam guardados: "
-                   "cada banco substitui só o seu agravo e ano.")
-        arquivos = st.file_uploader("Bancos do SINAN (.dbf, .xls, .xlsx ou .ods)",
-                                    type=["dbf", "xls", "xlsx", "ods"], accept_multiple_files=True)
+        st.caption(f"A série guarda os {agr.ANOS_GUARDADOS} anos mais recentes. Envie só o banco do ano atual: "
+                   "ele substitui o mesmo agravo e ano, e o ano mais antigo sai sozinho quando entra um ano novo.")
+        arquivos = st.file_uploader("Bancos do SINAN (.dbf, .xls, .xlsx, .ods) e/ou a cópia da série (.zip)",
+                                    type=["dbf", "xls", "xlsx", "ods", "zip"], accept_multiple_files=True)
         if arquivos and st.button("Processar e atualizar o boletim", type="primary"):
             try:
-                with st.spinner("Processando os bancos..."):
-                    with tempfile.TemporaryDirectory() as tmp:
-                        caminhos = []
-                        for i, f in enumerate(arquivos):
-                            caminho = Path(tmp) / f"banco_{i}{Path(f.name).suffix.lower()}"
-                            caminho.write_bytes(f.getbuffer())
-                            caminhos.append(caminho)
-                        novas, res, msgs = agr.processar(caminhos, [f.name for f in arquivos])
-                    # a pasta temporária (com os bancos) já foi apagada aqui
-                    tabelas = agr.mesclar(agr.carregar_tabelas(DADOS), novas)
-                    agr.salvar_tabelas(tabelas, DADOS, agr.info_atualizacao(res, agr.ler_info(DADOS)))
-                st.session_state["ultima_atualizacao"] = (res, msgs)
+                with st.spinner("Processando..."):
+                    tabelas, info = agr.carregar_tabelas(DADOS), agr.ler_info(DADOS)
+                    # 1) cópia da série guardada no computador (.zip), se veio
+                    for f in [f for f in arquivos if f.name.lower().endswith(".zip")]:
+                        t, i = agr.serie_de_zip(f.getvalue())
+                        tabelas = agr.mesclar(tabelas, t) if not tabelas["casos_semana"].empty else t
+                        bancos = dict(info.get("bancos", {}) if isinstance(info.get("bancos"), dict) else {})
+                        bancos.update(i.get("bancos", {}) if isinstance(i.get("bancos"), dict) else {})
+                        info = dict(i, bancos=bancos)
+                    # 2) bancos do SINAN: lidos numa pasta temporária, apagada logo depois
+                    bancos_sinan = [f for f in arquivos if not f.name.lower().endswith(".zip")]
+                    res, msgs = pd.DataFrame(), []
+                    if bancos_sinan:
+                        with tempfile.TemporaryDirectory() as tmp:
+                            caminhos = []
+                            for i, f in enumerate(bancos_sinan):
+                                caminho = Path(tmp) / f"banco_{i}{Path(f.name).suffix.lower()}"
+                                caminho.write_bytes(f.getbuffer())
+                                caminhos.append(caminho)
+                            novas, res, msgs = agr.processar(caminhos, [f.name for f in bancos_sinan])
+                        tabelas = agr.mesclar(tabelas, novas) if not tabelas["casos_semana"].empty else novas
+                        info = agr.info_atualizacao(res, info)
+                    # 3) só os 5 anos mais recentes
+                    tabelas, info, removidos = agr.manter_ultimos_anos(tabelas, info)
+                    agr.salvar_tabelas(tabelas, DADOS, info)
+                st.session_state["ultima_atualizacao"] = (res, msgs, removidos)
                 st.cache_data.clear()
                 st.rerun()
             except Exception as e:  # noqa: BLE001
                 st.error(f"Não foi possível processar: {e}")
         if "ultima_atualizacao" in st.session_state:
-            res, msgs = st.session_state["ultima_atualizacao"]
-            st.success("Boletim atualizado com:")
-            st.dataframe(res, hide_index=True)
+            res, msgs, removidos = st.session_state["ultima_atualizacao"]
+            st.success("Boletim atualizado.")
+            if len(res):
+                st.dataframe(res, hide_index=True)
+            if removidos:
+                st.info(f"Saíram da série os anos {', '.join(map(str, removidos))}.")
             for m in msgs:
                 if m.startswith("ERRO"):
                     st.error(m)
+        if (DADOS / "casos_semana.csv").exists():
+            st.download_button("💾 Baixar cópia da série (.zip)", agr.serie_em_zip(DADOS),
+                               file_name=f"vigiaarbo_serie_{date.today():%Y-%m-%d}.zip", mime="application/zip",
+                               help="Só contagens, sem dados pessoais. Guarde no seu computador e envie de novo "
+                                    "junto com o banco novo se o app tiver sido reiniciado.")
+            st.caption("Depois de cada atualização, baixe a cópia da série e guarde no seu computador.")
 
 
 area_atualizacao()
 semana, bairro, indic, perfil, encerr, info = carregar()
 if semana.empty:
-    st.info("O boletim ainda não tem dados. Use **📥 Atualizar dados** na barra lateral para enviar os bancos do SINAN.")
+    st.info("O boletim ainda não tem dados. Em **📥 Atualizar dados**, na barra lateral, envie a **cópia da série (.zip)** "
+            "que você guardou e o banco do ano mais recente. Na primeira vez, envie os bancos dos últimos "
+            f"{agr.ANOS_GUARDADOS} anos.")
     st.stop()
 if "ANO_BANCO" in semana:
     semana = semana.groupby(["AGRAVO", "REFERENCIA", "ANO", "SEMANA", "CLASSIFICACAO"], as_index=False)["CASOS"].sum()
@@ -284,9 +309,9 @@ with st.sidebar:
                                 help="O canal endêmico costuma excluir anos epidêmicos.")
     opcoes_ini = anos_hist + [ano]
     ano_ini = st.selectbox("Início da série histórica", opcoes_ini,
-                           index=next((i for i, a in enumerate(opcoes_ini) if a >= ano - ANOS_SERIE), 0))
+                           index=next((i for i, a in enumerate(opcoes_ini) if a >= ano - (agr.ANOS_GUARDADOS - 1)), 0))
     edicao = st.text_input("Edição", f"Nº {se:02d}/{ano}")
-    st.caption("Para gerar PDF: menu ⋮ no canto superior direito ▸ Print, ou Ctrl+P / Cmd+P.")
+    st.caption("O botão para baixar o boletim em PDF fica no fim desta barra lateral.")
 
 if not agravos:
     st.info("Escolha pelo menos um agravo na barra lateral.")
@@ -372,22 +397,28 @@ for ag in agravos:
                    enc_op=soma("ENCERRADOS_OPORTUNO"), enc_sem=e)
 
 # ------------------------------------------------------------------ destaques
+PDF = dict(textos={}, mapas={}, piramides={}, classificacao={}, tabelas_bairro={}, cards=[], tab_e=None,
+           mapa_total=None)
 st.markdown('<div class="secao">Destaques</div>', unsafe_allow_html=True)
 cards = ""
 for ag in agravos:
     r = res[ag]
     cards += (f'<div class="card" style="--c:{COR_AGRAVO[ag]}"><div class="rot">{ag} · casos prováveis</div>'
               f'<div class="val">{fmt(r["prov"])}</div><div class="det">{variacao(r["prov"], r["prov_ant"])}</div></div>')
+    PDF["cards"].append((f"{ag} · casos prováveis", fmt(r["prov"]), variacao(r["prov"], r["prov_ant"]), COR_AGRAVO[ag]))
 tot_ob = sum(res[a]["obitos"] for a in agravos)
 tot_inv = sum(res[a]["obitos_inv"] for a in agravos)
 cards += (f'<div class="card" style="--c:#555"><div class="rot">Óbitos confirmados</div>'
           f'<div class="val">{fmt(tot_ob)}</div><div class="det">{fmt(tot_inv)} em investigação</div></div>')
+PDF["cards"].append(("Óbitos confirmados", fmt(tot_ob), f"{fmt(tot_inv)} em investigação", "#555555"))
 tot_enc_not = sum(res[a]["enc_not"] for a in agravos)
 if tot_enc_not:
     tot_sem = sum(res[a]["sem_enc"] for a in agravos)
     cards += (f'<div class="card" style="--c:#6a4ce2"><div class="rot">Sem encerramento</div>'
               f'<div class="val">{fmt(tot_sem)}</div><div class="det">{tot_sem / tot_enc_not * 100:.0f}% das '
               f'{fmt(tot_enc_not)} notificações</div></div>')
+    PDF["cards"].append(("Sem encerramento", fmt(tot_sem),
+                         f"{tot_sem / tot_enc_not * 100:.0f}% das {fmt(tot_enc_not)} notificações", "#6a4ce2"))
 st.markdown(f'<div class="cards">{cards}</div>', unsafe_allow_html=True)
 
 itens = []
@@ -460,6 +491,7 @@ if tot_enc_not:
     st.markdown(f'<div class="subsecao">Tabela 1.1. Encerramento das investigações, notificações da SE 1 a {se} '
                 f'de {ano}</div>', unsafe_allow_html=True)
     st.dataframe(tab_e, width="stretch")
+    PDF["tab_e"] = tab_e
     st.markdown(f'<div class="nota">Encerrada: notificação com data de encerramento (DT_ENCERRA) preenchida. '
                 f'Encerramento oportuno: encerrada em até {agr.PRAZO_ENCERRAMENTO_DIAS} dias após a notificação. '
                 f'As notificações mais recentes ainda estão dentro do prazo.</div>', unsafe_allow_html=True)
@@ -469,6 +501,7 @@ vg = bairro[bairro["AGRAVO"].isin(agravos) & (bairro["ANO"] == ano)]
 if len(vg):
     st.markdown(f'<div class="subsecao">Onde estão os casos: mapa de calor do DS VII, {ano}</div>', unsafe_allow_html=True)
     total = vg.groupby("BAIRRO")["PROVAVEIS"].sum(min_count=1)
+    PDF["mapa_total"] = total
     mapa_bairros(total, f"Figura 1.3. Casos prováveis de {' + '.join(a.lower() for a in agravos)} por bairro, {ano}",
                  COR_PRIMARIA)
     st.markdown('<div class="nota">Quanto mais escuro, mais casos prováveis no bairro. Valores “&lt; 3” de um agravo '
@@ -499,6 +532,7 @@ for n, ag in enumerate(agravos, start=2):
     if ag == "Dengue" and r["graves"]:
         txt += f"Foram registrados {fmt(r['graves'])} casos de dengue com sinais de alarme ou dengue grave. "
     st.markdown(f'<div class="texto">{txt}</div>', unsafe_allow_html=True)
+    PDF["textos"][ag] = txt
 
     # diagrama de controle
     if r["q3"] is not None:
@@ -569,6 +603,7 @@ for n, ag in enumerate(agravos, start=2):
         if len(p):
             pv = (p.pivot_table(index="FAIXA_ETARIA", columns="SEXO", values="CASOS", aggfunc="sum")
                   .reindex(FAIXAS).fillna(0))
+            PDF["piramides"][ag] = pv
             fig = go.Figure()
             for sexo, cor_s, sinal in (("Feminino", "#ee7fac", -1), ("Masculino", "#257de0", 1)):
                 if sexo in pv:
@@ -589,6 +624,7 @@ for n, ag in enumerate(agravos, start=2):
         cls = (base[(base["AGRAVO"] == ag) & base["ANO"].between(ano_ini, ano)]
                .groupby(["ANO", "CLASSIFICACAO"])["CASOS"].sum().unstack(fill_value=0)
                .reindex(range(ano_ini, ano + 1), fill_value=0))
+        PDF["classificacao"][ag] = cls
         fig = go.Figure()
         for nome, c in COR_CLASSIF.items():
             if nome in cls.columns:
@@ -604,6 +640,7 @@ for n, ag in enumerate(agravos, start=2):
     e = r["enc_sem"]
     if len(e):
         e = e.groupby("SEMANA")[["ENCERRADOS", "SEM_ENCERRAMENTO"]].sum().reindex(range(1, se + 1), fill_value=0)
+        r["enc_grafico"] = e
         fig = go.Figure()
         for col, nome, c in (("ENCERRADOS", "Encerradas", cor), ("SEM_ENCERRAMENTO", "Sem encerramento", "#c8c8c8")):
             fig.add_trace(go.Bar(x=e.index, y=e[col], name=nome, marker=dict(color=c, line=dict(color="white", width=0.5)),
@@ -615,34 +652,58 @@ for n, ag in enumerate(agravos, start=2):
     # mapa de calor dos bairros no ano do boletim
     vb = bairro[(bairro["AGRAVO"] == ag) & (bairro["ANO"] == ano)].set_index("BAIRRO")["PROVAVEIS"]
     if len(vb):
+        PDF["mapas"][ag] = vb
         mapa_bairros(vb, f"Figura {n}.8. Mapa de calor: casos prováveis de {ag.lower()} por bairro, {ano}", cor)
 
     # bairros (últimos 6 anos)
     bb = bairro[(bairro["AGRAVO"] == ag) & bairro["ANO"].between(max(ano_ini, ano - 5), ano)]
-    tb = bb.pivot_table(index="BAIRRO", columns="ANO", values="PROVAVEIS", aggfunc="sum", dropna=False)
+    tb = bb.pivot_table(index="BAIRRO", columns="ANO", values="PROVAVEIS", aggfunc="sum", dropna=False).fillna(0)
     if len(tb):
         if ano in tb:
             tb = tb.loc[tb[ano].fillna(0).sort_values(ascending=False).index]
         tb.index = tb.index.map(nome_bairro)
+        PDF["tabelas_bairro"][ag] = tb.rename(columns=str).apply(
+            lambda col: col.map(lambda v: fmt(0 if pd.isna(v) else v)))
         st.markdown(f'<div class="subsecao">Tabela {n}. Casos prováveis de {ag.lower()} por bairro de residência</div>',
                     unsafe_allow_html=True)
-        st.dataframe(tb.rename(columns=str).style.format(lambda v: "< 3" if pd.isna(v) else fmt(v))
+        st.dataframe(tb.rename(columns=str).style.format(lambda v: fmt(0 if pd.isna(v) else v))
                      .background_gradient(cmap="Blues", axis=None), width="stretch")
 
 # ------------------------------------------------------------------ notas técnicas
+bancos_txt = ("; ".join(f"{k} (atualizado em {v['atualizado_em'][:10]})" for k, v in info.get("bancos", {}).items())
+              if isinstance(info.get("bancos"), dict) else "-")
+NOTAS = [
+    ("Fonte", "Sistema de Informação de Agravos de Notificação (SINAN Online), dados extraídos e agregados pela "
+              f"Vigilância Epidemiológica do DS VII. Dados de {ano} sujeitos a alteração."),
+    ("Território", "residentes de Recife nos bairros do Distrito Sanitário VII."),
+    ("Caso provável", "todo caso notificado, exceto os descartados."),
+    ("Semana epidemiológica", f"pela data de {referencia.lower()}, conforme calendário do Ministério da Saúde."),
+    ("Diagrama de controle", "mediana e quartis dos casos prováveis por semana nos anos de referência; o 3º quartil "
+                             "é o limite superior esperado."),
+    ("Série histórica", f"os {agr.ANOS_GUARDADOS} anos mais recentes de banco. Bancos utilizados: {bancos_txt}."),
+    ("Tabelas anuais", "bairros, perfil, hospitalizações e óbitos, pelo ano da notificação."),
+    ("Privacidade", "o boletim usa apenas contagens agregadas; sem nome, endereço ou número de notificação; por bairro, só o número de casos."),
+]
 st.markdown('<div class="secao">Notas técnicas</div>', unsafe_allow_html=True)
-st.markdown(f"""
-<div class="nota">
-<b>Fonte:</b> Sistema de Informação de Agravos de Notificação (SINAN Online), dados extraídos e agregados pela
-Vigilância Epidemiológica do DS VII. Dados de {ano} sujeitos a alteração.<br>
-<b>Território:</b> residentes de Recife nos bairros do Distrito Sanitário VII.<br>
-<b>Caso provável:</b> todo caso notificado, exceto os descartados.<br>
-<b>Semana epidemiológica:</b> pela data de {referencia.lower()}, conforme calendário do Ministério da Saúde.<br>
-<b>Diagrama de controle:</b> mediana e quartis dos casos prováveis por semana nos anos de referência; o 3º quartil
-é o limite superior esperado.<br>
-<b>Bancos utilizados:</b> {"; ".join(f"{k} (atualizado em {v['atualizado_em'][:10]})" for k, v in info.get("bancos", {}).items()) if isinstance(info.get("bancos"), dict) else "-"}.<br>
-<b>Tabelas anuais</b> (bairros, perfil, hospitalizações e óbitos): pelo ano da notificação.<br>
-<b>Privacidade:</b> o boletim usa apenas contagens agregadas; bairros com 1 ou 2 casos no ano aparecem como “&lt; 3”.
-</div>
-<div class="rodape">{NOME_APP} · {INSTITUICAO} · {TITULO} · {edicao}</div>
-""", unsafe_allow_html=True)
+st.markdown('<div class="nota">' + "<br>".join(f"<b>{t}:</b> {d.replace('<', '&lt;')}" for t, d in NOTAS) +
+            f'</div><div class="rodape">{NOME_APP} · {INSTITUICAO} · {TITULO} · {edicao}</div>', unsafe_allow_html=True)
+
+# ------------------------------------------------------------------ PDF
+with st.sidebar:
+    st.markdown("### 📄 Boletim em PDF")
+    if st.button("Gerar PDF do boletim", width="stretch"):
+        g = geojson_bairros()
+        ctx = dict(
+            nome_app=NOME_APP, titulo=TITULO, instituicao=INSTITUICAO, edicao=edicao, periodo=periodo,
+            data_pub=f"{date.today():%d/%m/%Y}", data_dados=info.get("atualizado_em", "-")[:10],
+            cor_primaria=COR_PRIMARIA, cores=COR_AGRAVO, cores_classif=COR_CLASSIF, agravos=agravos, ano=ano, se=se,
+            ano_ini=ano_ini, anos_canal=anos_canal, res=res, destaques=itens, tab=tab, anual=anual,
+            nota_encerramento=(f"Encerrada: data de encerramento (DT_ENCERRA) preenchida. Encerramento oportuno: "
+                               f"em até {agr.PRAZO_ENCERRAMENTO_DIAS} dias após a notificação."),
+            geojson=g, nomes_poligono=[f["properties"]["BAIRRO"] for f in g["features"]] if g else [],
+            notas=[f"{t}: {d}" for t, d in NOTAS], **PDF)
+        with st.spinner("Gerando o PDF..."):
+            st.session_state["pdf_boletim"] = pdf_boletim.gerar_pdf(ctx)
+    if "pdf_boletim" in st.session_state:
+        st.download_button("⬇️ Baixar PDF", st.session_state["pdf_boletim"], width="stretch",
+                           file_name=f"VigiaArbo_boletim_{ano}_SE{se:02d}.pdf", mime="application/pdf")

@@ -20,6 +20,7 @@ O boletim tem:
 vigiaarbo/
 ├── app.py                 o boletim (com a área 📥 Atualizar dados)
 ├── agregar.py             lê os bancos do SINAN e gera as contagens
+├── pdf_boletim.py         gera o boletim em PDF (botão "Gerar PDF do boletim")
 ├── requirements.txt       bibliotecas
 ├── assets/
 │   ├── ds7.geojson        contorno dos 13 bairros do DS VII (também funciona na raiz, ao lado do app.py)
@@ -70,11 +71,21 @@ O boletim abre no navegador em http://localhost:8501. Esse endereço só funcion
    (o `.dbt` que vem junto só tem o texto das observações e não é necessário). Também servem .xls, .xlsx e .ods.
 2. No boletim, abra **📥 Atualizar dados** na barra lateral, clique em *Upload*, escolha os bancos e clique em
    **Processar e atualizar o boletim**.
-3. **Primeira vez:** envie os bancos dos 5 anos anteriores e do ano atual (dengue, chikungunya e, quando tiver, zika).
-   Pode mandar todos de uma vez.
+3. **Primeira vez:** envie os bancos dos últimos 5 anos, contando o ano atual (por exemplo, 2022 a 2026), de dengue,
+   chikungunya e, quando tiver, zika. Pode mandar todos de uma vez.
 4. **Depois:** envie só o banco do ano mais recente. Cada banco substitui apenas o seu agravo e ano
-   (pelo `NU_ANO`). Os anos anteriores ficam guardados na pasta `dados/`.
-5. Confira a tabela que aparece com quantas notificações do DS VII entraram por agravo e ano.
+   (pelo `NU_ANO`). Os anos anteriores ficam guardados.
+5. **A série fica sempre com 5 anos.** Quando chegar o primeiro banco de 2027, o boletim apaga 2022 sozinho e passa a
+   mostrar 2023 a 2027. Em 2028, apaga 2023, e assim por diante. Você nunca precisa reenviar os anos antigos.
+   (Para mudar a quantidade de anos, altere `ANOS_GUARDADOS = 5` no `agregar.py`.)
+6. Confira a tabela que aparece com quantas notificações do DS VII entraram por agravo e ano, e quais anos saíram.
+7. **Depois de cada atualização, clique em 💾 Baixar cópia da série (.zip)** e guarde o arquivo no seu computador
+   (por exemplo, na pasta da vigilância, junto com os bancos). Ele tem só as contagens (números por semana, bairro,
+   faixa etária etc.), sem nome, endereço ou número de notificação. É ele que traz a série de volta se o app reiniciar.
+
+**Rotina de cada semana:** abrir *📥 Atualizar dados* ▸ enviar a **cópia da série (.zip)** mais recente **+** o banco do
+ano atual ▸ *Processar* ▸ baixar a nova cópia (.zip) ▸ *Gerar PDF do boletim*. Mandar o .zip junto não atrapalha quando
+os dados ainda estão no app, e garante que nada se perca se ele tiver reiniciado.
 
 O banco enviado é lido numa pasta temporária e apagado logo depois. Só as contagens ficam salvas.
 Guarde os bancos originais onde você já guarda hoje, fora da pasta vigiaarbo.
@@ -86,12 +97,29 @@ Na barra lateral você escolhe:
 - o ano e a semana epidemiológica de fechamento;
 - a data de referência (início dos sintomas ou notificação);
 - os anos do diagrama de controle (padrão: os 5 anteriores; desmarque anos epidêmicos se for o caso);
-- o início da série (padrão: 5 anos antes);
+- o início da série (padrão: os 5 anos guardados);
 - o número da edição.
 
 Para **apresentar**, feche a barra lateral e use tela cheia (F11 no Windows, Ctrl+Cmd+F no Mac).
-Para gerar **PDF**, use Ctrl+P (Cmd+P no Mac) ▸ "Salvar como PDF", com "Gráficos de plano de fundo" marcado.
-A barra lateral não sai na impressão.
+Para gerar o **PDF**, vá ao fim da barra lateral e clique em **📄 Gerar PDF do boletim** e depois em
+**⬇️ Baixar PDF**. O PDF sai em A4 com o mesmo conteúdo do boletim (destaques, tabelas, gráficos, mapas e notas
+técnicas), no ano, semana e agravos escolhidos na barra lateral. O nome do arquivo já vem com o ano e a semana,
+por exemplo `VigiaArbo_boletim_2026_SE36.pdf`.
+
+### 5.1 Publicar o PDF no site (Google Sites)
+
+O PDF tem só contagens, sem nomes, endereços ou números de notificação. Pode ser aberto a todos.
+
+1. **Uma vez só:** no Google Drive, crie uma pasta, por exemplo *Boletins VigiaArbo*. Clique com o botão direito ▸
+   *Compartilhar* ▸ em *Acesso geral* escolha **Qualquer pessoa com o link** como **Leitor**.
+2. **Uma vez só:** no Google Sites, abra a página do boletim ▸ painel da direita *Inserir* ▸ **Drive** ▸ escolha a
+   **pasta** *Boletins VigiaArbo*. Assim o site mostra a lista de boletins da pasta, e cada novo PDF aparece sozinho.
+   Se preferir mostrar só o boletim da semana em destaque, insira o próprio arquivo PDF em vez da pasta.
+3. **A cada boletim:** arraste o PDF baixado para a pasta do Drive.
+4. No Google Sites, clique em **Publicar** (canto superior direito) quando mudar algo na página.
+   Com a pasta inserida, colocar um PDF novo na pasta já basta: o site mostra o arquivo novo sem publicar de novo.
+
+Publique só o PDF. O link do app (com a área de atualização) não precisa ir para o site.
 
 ### 6. Usar no Streamlit Community Cloud
 
@@ -104,9 +132,10 @@ Se o VigiaArbo estiver publicado no Streamlit Cloud:
    ```
    Com isso, a área **📥 Atualizar dados** só aceita envio de quem souber a senha. Sem ela, qualquer pessoa com o link
    poderia enviar bancos e trocar os números do boletim.
-2. **As contagens não ficam guardadas para sempre.** A pasta `dados/` do Streamlit Cloud é apagada quando o app
-   reinicia (por inatividade ou quando você muda o código). Depois de um reinício, envie de novo os bancos dos
-   5 anos anteriores e do ano atual.
+2. **O app esquece os dados quando reinicia.** O Streamlit Cloud apaga a pasta `dados/` quando o app reinicia
+   (por inatividade ou quando você muda o código). Por isso existe a **💾 cópia da série (.zip)** (passo 4, item 7):
+   depois de um reinício, envie o .zip mais recente junto com o banco do ano atual e a série volta inteira.
+   Se perder o .zip, envie de novo os bancos dos 5 anos.
 3. Ao fazer upload no app publicado, o banco é processado nos servidores do Streamlit (e apagado em seguida).
    Para que o banco nunca saia do seu computador, use o VigiaArbo localmente (passo 3).
 
@@ -146,7 +175,7 @@ casos aparecem na tabela de bairros, mas não no mapa.
   o limite superior.
 - **Privacidade:**
   - nenhuma coluna de identificação sai de `agregar.py`;
-  - bairros com 1 ou 2 casos no ano aparecem como "< 3";
+  - por bairro aparece só o número exato de casos (sem nome, endereço ou data de cada caso);
   - óbitos e hospitalizações aparecem só por ano, sem semana nem bairro.
 
 ## Personalizar
