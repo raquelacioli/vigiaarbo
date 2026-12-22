@@ -182,15 +182,31 @@ def gerar_pdf(ctx: dict) -> bytes:
         pg_n = 1
         # -------------------------------------------- página 1: capa, destaques e resumo
         p = _Pagina(pdf, ctx, pg_n)
-        p.fig.add_artist(FancyBboxPatch((0.06, 0.835), 0.88, 0.13, boxstyle="round,pad=0,rounding_size=0.01",
+        topo = 0.965
+        faixa = None
+        if ctx.get("faixa"):
+            try:
+                faixa = plt.imread(ctx["faixa"])
+            except Exception:  # noqa: BLE001  (sem a faixa, segue sem ela)
+                faixa = None
+        if faixa is not None:
+            alt = 0.88 * A4[0] * faixa.shape[0] / faixa.shape[1] / A4[1]
+            ax = p.fig.add_axes([0.06, topo - alt, 0.88, alt])
+            ax.imshow(faixa, aspect="auto")
+            ax.axis("off")
+            topo -= alt + 0.008
+        alt_capa = 0.13 if faixa is None else 0.105
+        base = topo - alt_capa
+        p.fig.add_artist(FancyBboxPatch((0.06, base), 0.88, alt_capa, boxstyle="round,pad=0,rounding_size=0.01",
                                         transform=p.fig.transFigure, color=cor1))
-        p.fig.text(0.09, 0.94, f"{ctx['nome_app'].upper()} · {ctx['instituicao'].upper()}", fontsize=7,
+        p.fig.text(0.09, topo - 0.025, f"{ctx['nome_app'].upper()} · {ctx['instituicao'].upper()}", fontsize=7,
                    color="white", alpha=0.9)
-        p.fig.text(0.09, 0.895, ctx["titulo"], fontsize=18, weight="bold", color="white")
-        p.fig.text(0.09, 0.858, f"{' · '.join(ctx['agravos'])}  |  {ctx['periodo']}", fontsize=8.5, color="white")
-        p.fig.text(0.91, 0.94, f"{ctx['edicao']}\nPublicado em {ctx['data_pub']}\nDados de {ctx['data_dados']}",
+        p.fig.text(0.09, base + alt_capa * 0.46, ctx["titulo"], fontsize=18, weight="bold", color="white")
+        p.fig.text(0.09, base + 0.023, f"{' · '.join(ctx['agravos'])}  |  {ctx['periodo']}", fontsize=8.5,
+                   color="white")
+        p.fig.text(0.91, topo - 0.025, f"{ctx['edicao']}\nPublicado em {ctx['data_pub']}\nDados de {ctx['data_dados']}",
                    fontsize=7, color="white", ha="right", va="top")
-        p.y = 0.81
+        p.y = base - 0.025
         p.secao("Destaques", cor1)
         # cartões
         n = len(ctx["cards"])
@@ -363,5 +379,15 @@ def gerar_pdf(ctx: dict) -> bytes:
         p.secao("Notas técnicas", cor1)
         for nota in ctx["notas"]:
             p.paragrafo(nota, 8, largura=110)
+        if ctx.get("expediente"):
+            p.y -= 0.02
+            p.secao("Expediente", cor1)
+            for cargo, nomes in ctx["expediente"]:
+                p.fig.text(p.esq, p.y - 0.01, cargo, fontsize=8, weight="bold", color="#222222")
+                p.y -= 0.016
+                for nome in nomes:
+                    p.fig.text(p.esq, p.y - 0.01, nome, fontsize=8.5, color="#222222")
+                    p.y -= 0.016
+                p.y -= 0.008
         p.fechar()
     return buf.getvalue()

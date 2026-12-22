@@ -44,6 +44,20 @@ ANOS_SERIE = 5
 # Contorno dos 13 bairros do DS VII: em assets/ ou na mesma pasta do app.py
 GEOJSON_DS7 = next((c for c in (PASTA_APP / "assets" / "ds7.geojson", PASTA_APP / "ds7.geojson") if c.exists()),
                    PASTA_APP / "assets" / "ds7.geojson")
+# Faixa institucional (DS7 · Secretaria de Saúde · Vigilância Epidemiológica · SUS): em assets/ ou na mesma pasta
+# do app.py. Se não existir, o boletim funciona normalmente, só sem a faixa.
+FAIXA = next((c for c in (PASTA_APP / "assets" / "faixa_ds7.png", PASTA_APP / "faixa_ds7.png") if c.exists()), None)
+
+# Expediente (aparece no fim do boletim e na última página do PDF). Para mudar um nome, edite aqui.
+EXPEDIENTE = [
+    ("Gerente Geral do DS VII", ["Fabiana Damo Bernart"]),
+    ("Gerência Adjunta do DS VII", ["Polyana Alcantara"]),
+    ("Supervisão da Atenção Básica e Vigilância em Saúde", ["Andressa Lima Cavalcante"]),
+    ("Chefe de Divisão Distrital de Vigilância à Saúde", ["Fabio Diogo da Silva"]),
+    ("Coordenação Vigilância Epidemiológica", ["Michele Diniz"]),
+    ("Responsável pelo agravo", ["Rita de Sá", "George Wallenberg"]),
+    ("Boletim produzido por", ["Raquel Acioli, Sanitarista"]),
+]
 
 # Nome de cada polígono do ds7.geojson, na ordem em que aparecem no arquivo (1 a 13).
 # Veja a imagem assets/poligonos_ds7_numerados.png e escreva o nome do bairro de cada número,
@@ -420,6 +434,8 @@ def variacao(atual, anterior):
 # ------------------------------------------------------------------ capa
 periodo = (f"SE 1 a {se} de {ano} ({inicio_se(ano, 1):%d/%m/%Y} a "
            f"{inicio_se(ano, se) + timedelta(days=6):%d/%m/%Y})")
+if FAIXA:
+    st.image(str(FAIXA), width="stretch")
 st.markdown(f"""
 <div class="capa">
   <div class="ed">{edicao}<br>Publicado em {date.today():%d/%m/%Y}<br>Dados de {info.get("atualizado_em", "-")[:10]}</div>
@@ -754,6 +770,9 @@ NOTAS = [
 ]
 st.markdown('<div class="secao">Notas técnicas</div>', unsafe_allow_html=True)
 st.markdown('<div class="nota">' + "<br>".join(f"<b>{t}:</b> {d.replace('<', '&lt;')}" for t, d in NOTAS) +
+            '</div>', unsafe_allow_html=True)
+st.markdown('<div class="secao">Expediente</div>', unsafe_allow_html=True)
+st.markdown('<div class="nota">' + "<br>".join(f"<b>{c}:</b> {', '.join(n)}" for c, n in EXPEDIENTE) +
             f'</div><div class="rodape">{NOME_APP} · {INSTITUICAO} · {TITULO} · {edicao}</div>', unsafe_allow_html=True)
 
 # ------------------------------------------------------------------ PDF
@@ -769,7 +788,8 @@ with st.sidebar:
             nota_encerramento=(f"Encerrada: data de encerramento (DT_ENCERRA) preenchida. Encerramento oportuno: "
                                f"em até {agr.PRAZO_ENCERRAMENTO_DIAS} dias após a notificação."),
             geojson=g, nomes_poligono=[f["properties"]["BAIRRO"] for f in g["features"]] if g else [],
-            notas=[f"{t}: {d}" for t, d in NOTAS], **PDF)
+            notas=[f"{t}: {d}" for t, d in NOTAS], expediente=EXPEDIENTE,
+            faixa=str(FAIXA) if FAIXA else None, **PDF)
         with st.spinner("Gerando o PDF..."):
             st.session_state["pdf_boletim"] = pdf_boletim.gerar_pdf(ctx)
     if "pdf_boletim" in st.session_state:
