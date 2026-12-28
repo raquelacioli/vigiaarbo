@@ -223,7 +223,9 @@ def tratar(df: pd.DataFrame, filtro: str = "bairro") -> pd.DataFrame:
     df["GRAVE"] = df["ID_AGRAVO"].eq("A90") & classi.isin([11, 12])   # sinais de alarme ou grave
     df["OBITO"] = num("EVOLUCAO").eq(2)                                # óbito pelo agravo
     df["OBITO_INVEST"] = num("EVOLUCAO").eq(4)                         # óbito em investigação
-    df["HOSPITALIZADO"] = num("HOSPITALIZ").eq(1)
+    # Hospitalização: 1 sim, 2 não. Campo vazio fica sem informação (o banco de zika não tem esse campo).
+    hosp = num("HOSPITALIZ")
+    df["HOSPITALIZADO"] = hosp.eq(1).astype(float).where(hosp.notna())
     # Encerramento da investigação (DT_ENCERRA preenchida) e se foi em até 60 dias da notificação
     dt_enc = pd.to_datetime(df["DT_ENCERRA"], errors="coerce", dayfirst=True, format="mixed")
     dt_not = pd.to_datetime(df["DT_NOTIFIC"], errors="coerce", dayfirst=True, format="mixed")
@@ -272,7 +274,7 @@ def agregar(df: pd.DataFrame) -> dict[str, pd.DataFrame]:
     # bairro, para que um óbito ou internação não possa ser associado a uma pessoa.
     p = d[d["PROVAVEL"]]
     indic = (p.groupby(["AGRAVO", "ANO"])
-               .agg(GRAVES=("GRAVE", "sum"), HOSPITALIZADOS=("HOSPITALIZADO", "sum"),
+               .agg(GRAVES=("GRAVE", "sum"), HOSPITALIZADOS=("HOSPITALIZADO", lambda s: s.sum(min_count=1)),
                     OBITOS=("OBITO", "sum"), OBITOS_INVESTIGACAO=("OBITO_INVEST", "sum"))
                .reset_index())
 

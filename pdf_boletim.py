@@ -14,6 +14,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.ticker import MaxNLocator
 from matplotlib.backends.backend_pdf import PdfPages  # noqa: E402
 from matplotlib.patches import FancyBboxPatch, Polygon, Rectangle  # noqa: E402
 
@@ -87,7 +88,7 @@ class _Pagina:
         if titulo:
             self.subtitulo(titulo)
         linhas = len(df) + 1
-        alt = 0.02 * linhas + 0.02
+        alt = 0.018 * linhas + 0.02
         ax = self.fig.add_axes([self.esq, self.y - alt, self.larg, alt])
         ax.axis("off")
         cel = [[str(v) for v in row] for row in df.astype(object).fillna(0).values]
@@ -120,6 +121,10 @@ def _estilo(ax, x="Semana epidemiológica", y="Casos"):
     ax.grid(axis="y", color="#eeeeee")
     ax.tick_params(colors=CINZA, labelsize=7)
     ax.set_ylim(bottom=0)
+
+
+def _lista_pt(itens):
+    return " e ".join(itens) if len(itens) <= 2 else ", ".join(itens[:-1]) + " e " + itens[-1]
 
 
 def _mapa(ax, geojson, nomes_poligono, valores, cor, titulo):
@@ -229,11 +234,13 @@ def gerar_pdf(ctx: dict) -> bytes:
         p.y -= 0.01
         p.secao("1. Cenário geral", cor1)
         p.tabela(ctx["tab"], f"Tabela 1. Resumo por agravo, SE 1 a {ctx['se']} de {ctx['ano']}")
-        p.paragrafo("Hospitalizações e óbitos referem-se ao ano inteiro, entre os casos prováveis.", 7, cor=CINZA)
+        p.paragrafo("Hospitalizações e óbitos referem-se ao ano inteiro, entre os casos prováveis. "
+                    "“—”: sem informação no banco (o banco de zika não tem o campo de hospitalização).", 7, largura=150,
+                    cor=CINZA)
         if ctx.get("tab_e") is not None:
             p.tabela(ctx["tab_e"], f"Tabela 1.1. Encerramento das investigações, notificações da SE 1 a {ctx['se']} "
                                    f"de {ctx['ano']}")
-            p.paragrafo(ctx["nota_encerramento"], 7, cor=CINZA)
+            p.paragrafo(ctx["nota_encerramento"], 7, largura=150, cor=CINZA)
         p.fechar()
 
         # -------------------------------------------- página 2: cenário geral (gráficos e mapa)
@@ -262,7 +269,7 @@ def gerar_pdf(ctx: dict) -> bytes:
             ax = p.eixo(0.38, esq=p.esq, larg=0.5)
             _mapa(ax, ctx["geojson"], ctx["nomes_poligono"], ctx["mapa_total"], cor1,
                   f"Figura 1.3. Distribuição espacial dos casos prováveis de "
-                  f"{' e '.join(a.lower() for a in ctx['agravos'])} por bairro, DS VII, "
+                  f"{_lista_pt([a.lower() for a in ctx['agravos']])} por bairro, DS VII, "
                   f"{ctx['ano']}")
         p.fechar()
 
@@ -328,6 +335,7 @@ def gerar_pdf(ctx: dict) -> bytes:
                     ax.barh(pv.index, pv["Masculino"], color="#257de0", label="Masculino")
                 lim = max(float(pv.max().max()), 1) * 1.1
                 ax.set_xlim(-lim, lim)
+                ax.xaxis.set_major_locator(MaxNLocator(nbins=5, integer=True, symmetric=True))
                 ax.set_xticks(ax.get_xticks())
                 ax.set_xticklabels([_fmt(abs(t)) for t in ax.get_xticks()])
                 ax.set_xlim(-lim, lim)

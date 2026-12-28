@@ -479,6 +479,12 @@ def passo_bonito(maximo, marcas=3):
     return 10 * mag
 
 
+def lista_pt(itens):
+    """'a', 'a e b', 'a, b e c'."""
+    itens = list(itens)
+    return " e ".join(itens) if len(itens) <= 2 else ", ".join(itens[:-1]) + " e " + itens[-1]
+
+
 def fmt(n):
     return f"{int(round(n)):,}".replace(",", ".")
 
@@ -591,7 +597,9 @@ for ag in agravos:
         m_prov=m_prov, notif=ate_se(m_not, ano), prov=ate_se(m_prov, ano), conf=ate_se(m_conf, ano),
         prov_ant=ate_se(m_prov, ano - 1) if ano - 1 in m_prov.index else None, acima=acima, q3=q3, top=top,
         anos_ref=anos_ref,
-        graves=g("GRAVES"), hosp=g("HOSPITALIZADOS"), obitos=g("OBITOS"), obitos_inv=g("OBITOS_INVESTIGACAO"),
+        graves=g("GRAVES"),
+        hosp=(int(ind["HOSPITALIZADOS"].sum()) if len(ind) and "HOSPITALIZADOS" in ind
+              and ind["HOSPITALIZADOS"].notna().any() else "—"), obitos=g("OBITOS"), obitos_inv=g("OBITOS_INVESTIGACAO"),
     )
     res[ag]["desc"] = res[ag]["notif"] - res[ag]["prov"]
     # encerramento das investigações: notificações do ano até a SE, pela semana de notificação
@@ -681,8 +689,9 @@ tab = pd.DataFrame({
     "Óbitos em investigação": [res[a]["obitos_inv"] for a in agravos],
 }, index=agravos)
 st.markdown(f'<div class="subsecao">Tabela 1. Resumo por agravo, SE 1 a {se} de {ano}</div>', unsafe_allow_html=True)
-st.dataframe(tab, width="stretch")
-st.markdown('<div class="nota">Hospitalizações e óbitos referem-se ao ano inteiro, entre os casos prováveis.</div>',
+st.dataframe(tab.map(lambda v: fmt(v) if isinstance(v, (int, float)) else v), width="stretch")
+st.markdown('<div class="nota">Hospitalizações e óbitos referem-se ao ano inteiro, entre os casos prováveis. '
+            '“—”: sem informação no banco (o banco de zika não tem o campo de hospitalização).</div>',
             unsafe_allow_html=True)
 
 # encerramento das investigações
@@ -710,7 +719,7 @@ if len(vg):
     st.markdown(f'<div class="subsecao">Onde estão os casos: distribuição espacial por bairro, DS VII, {ano}</div>', unsafe_allow_html=True)
     total = vg.groupby("BAIRRO")["PROVAVEIS"].sum(min_count=1)
     PDF["mapa_total"] = total
-    mapa_bairros(total, f"Figura 1.3. Distribuição espacial dos casos prováveis de {' e '.join(a.lower() for a in agravos)} "
+    mapa_bairros(total, f"Figura 1.3. Distribuição espacial dos casos prováveis de {lista_pt([a.lower() for a in agravos])} "
                         f"por bairro, DS VII, {ano}",
                  COR_PRIMARIA)
     st.markdown('<div class="nota">Quanto mais escuro, mais casos prováveis no bairro. Valores “&lt; 3” de um agravo '
