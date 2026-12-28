@@ -587,7 +587,7 @@ for ag in agravos:
     cur = m_prov.loc[ano, :se]
     acima = [int(s) for s in cur.index if q3 is not None and cur[s] > q3[s] and cur[s] > 0]
     b = bairro[(bairro["AGRAVO"] == ag) & (bairro["ANO"] == ano)].dropna(subset=["PROVAVEIS"])
-    top = b.sort_values("PROVAVEIS", ascending=False).head(3)
+    top = b[b["PROVAVEIS"] > 0].sort_values("PROVAVEIS", ascending=False).head(3)
     ind = indic[(indic["AGRAVO"] == ag) & (indic["ANO"] == ano)] if not indic.empty else pd.DataFrame()
 
     def g(c, ind=ind):
@@ -643,7 +643,7 @@ for ag in agravos:
         frase += f", {'aumento' if v > 0 else 'redução'} de {abs(v):.0f}% em relação ao mesmo período de {ano - 1}"
     if r["acima"]:
         frase += f"; {len(r['acima'])} semana(s) acima do limite superior do diagrama de controle"
-    elif r["q3"] is not None:
+    elif r["q3"] is not None and r["m_prov"].to_numpy().sum() > 0:
         frase += "; curva dentro do esperado no diagrama de controle"
     if r["enc_not"]:
         frase += (f"; {fmt(r['sem_enc'])} notificações ainda sem encerramento "
@@ -730,17 +730,29 @@ for n, ag in enumerate(agravos, start=2):
     r = res[ag]
     cor = COR_AGRAVO[ag]
     m = r["m_prov"].loc[ano_ini:ano]
+    # Sem nenhum caso provável na série (ex.: todas as notificações de zika descartadas): os gráficos de casos
+    # prováveis ficariam zerados, então só aparecem o texto, a classificação e o encerramento.
+    sem_prov = r["sem_prov"] = bool(m.to_numpy().sum() == 0)
     st.markdown(f'<div class="secao" style="border-color:{cor}">{n}. {ag}</div>', unsafe_allow_html=True)
 
     # texto automático
-    txt = (f"Em {ano}, até a SE {se}, foram notificados <b>{fmt(r['notif'])}</b> casos de {ag.lower()} entre "
-           f"residentes do Distrito Sanitário VII, dos quais <b>{fmt(r['prov'])}</b> são casos prováveis "
-           f"e <b>{fmt(r['conf'])}</b> foram confirmados. ")
+    if r["prov"] == 0:
+        txt = (f"Em {ano}, até a SE {se}, foram notificados <b>{fmt(r['notif'])}</b> casos de {ag.lower()} entre "
+               f"residentes do Distrito Sanitário VII. <b>Não houve casos prováveis</b>: "
+               + (f"todas as notificações foram descartadas. " if r["notif"] and r["desc"] == r["notif"] else
+                  f"{fmt(r['desc'])} foram descartadas. "))
+        if sem_prov and len(m.index) > 1:
+            txt += (f"Também não houve casos prováveis de {ag.lower()} nos demais anos da série "
+                    f"({', '.join(str(x) for x in m.index if x != ano)}). ")
+    else:
+        txt = (f"Em {ano}, até a SE {se}, foram notificados <b>{fmt(r['notif'])}</b> casos de {ag.lower()} entre "
+               f"residentes do Distrito Sanitário VII, dos quais <b>{fmt(r['prov'])}</b> são casos prováveis "
+               f"e <b>{fmt(r['conf'])}</b> foram confirmados. ")
     if r["prov_ant"]:
         v = (r["prov"] - r["prov_ant"]) / r["prov_ant"] * 100
         txt += (f"Em relação ao mesmo período de {ano - 1} ({fmt(r['prov_ant'])} casos prováveis), houve "
                 f"{'aumento' if v > 0 else 'redução'} de {abs(v):.0f}%. ")
-    if r["q3"] is not None:
+    if r["q3"] is not None and not sem_prov:
         txt += (f"No diagrama de controle, {len(r['acima'])} semana(s) ultrapassaram o limite superior "
                 f"(SE {', '.join(map(str, r['acima']))}). " if r["acima"] else
                 "No diagrama de controle, a curva permaneceu abaixo do limite superior em todas as semanas. ")
@@ -753,7 +765,9 @@ for n, ag in enumerate(agravos, start=2):
     PDF["textos"][ag] = txt
 
     # diagrama de controle
-    if r["q3"] is not None:
+    if sem_prov:
+        pass
+    elif r["q3"] is not None:
         canal = r["m_prov"].loc[r["anos_ref"]]
         q1, med, q3 = canal.quantile(0.25), canal.median(), canal.quantile(0.75)
         y = r["m_prov"].loc[ano, :se]
@@ -777,44 +791,45 @@ for n, ag in enumerate(agravos, start=2):
         st.info("O diagrama de controle precisa de pelo menos 3 anos anteriores com banco enviado. "
                 "Confira os anos escolhidos na barra lateral.")
 
-    c1, c2 = st.columns(2)
-    with c1:  # anos sobrepostos
-        fig = go.Figure()
-        for a in m.index:
-            if a == ano:
-                continue
-            fig.add_trace(go.Scatter(x=m.columns, y=m.loc[a].values, name=str(a), mode="lines",
-                                     line=dict(color=COR_HISTORICO, width=1), showlegend=False,
-                                     hovertemplate=f"{a}: %{{y}}<extra></extra>"))
-        y = m.loc[ano, :se]
-        fig.add_trace(go.Scatter(x=[None], y=[None], mode="lines", line=dict(color=COR_HISTORICO),
-                                 name="Anos anteriores"))
-        fig.add_trace(go.Scatter(x=y.index, y=y.values, name=str(ano), mode="lines", line=dict(color=cor, width=3),
-                                 hovertemplate=f"<b>{ano}: %{{y}}</b><extra></extra>"))
-        mostrar(layout(fig, f"Figura {n}.2. {ano} comparado aos anos anteriores", altura=380))
-    with c2:  # mapa de calor
-        fig = go.Figure(go.Heatmap(z=m.values, x=m.columns, y=[str(a) for a in m.index], colorscale=ESCALA_CALOR,
-                                   xgap=1, ygap=1, colorbar=dict(title="Casos", thickness=12),
-                                   hovertemplate="%{y}, SE %{x}: %{z} casos<extra></extra>"))
-        fig = layout(fig, f"Figura {n}.3. Intensidade por semana e ano", y="", altura=380, hover="closest")
-        fig.update_yaxes(autorange="reversed", dtick=1, rangemode=None)
-        mostrar(fig)
+    if not sem_prov:
+        c1, c2 = st.columns(2)
+        with c1:  # anos sobrepostos
+            fig = go.Figure()
+            for a in m.index:
+                if a == ano:
+                    continue
+                fig.add_trace(go.Scatter(x=m.columns, y=m.loc[a].values, name=str(a), mode="lines",
+                                         line=dict(color=COR_HISTORICO, width=1), showlegend=False,
+                                         hovertemplate=f"{a}: %{{y}}<extra></extra>"))
+            y = m.loc[ano, :se]
+            fig.add_trace(go.Scatter(x=[None], y=[None], mode="lines", line=dict(color=COR_HISTORICO),
+                                     name="Anos anteriores"))
+            fig.add_trace(go.Scatter(x=y.index, y=y.values, name=str(ano), mode="lines", line=dict(color=cor, width=3),
+                                     hovertemplate=f"<b>{ano}: %{{y}}</b><extra></extra>"))
+            mostrar(layout(fig, f"Figura {n}.2. {ano} comparado aos anos anteriores", altura=380))
+        with c2:  # mapa de calor
+            fig = go.Figure(go.Heatmap(z=m.values, x=m.columns, y=[str(a) for a in m.index], colorscale=ESCALA_CALOR,
+                                       xgap=1, ygap=1, colorbar=dict(title="Casos", thickness=12),
+                                       hovertemplate="%{y}, SE %{x}: %{z} casos<extra></extra>"))
+            fig = layout(fig, f"Figura {n}.3. Intensidade por semana e ano", y="", altura=380, hover="closest")
+            fig.update_yaxes(autorange="reversed", dtick=1, rangemode=None)
+            mostrar(fig)
 
-    # série contínua
-    cont = m.stack().rename("CASOS").reset_index()
-    cont = cont[~((cont["ANO"] == ano) & (cont["SEMANA"] > se))]
-    cont = cont[(cont["SEMANA"] < 53) | (cont["CASOS"] > 0)]
-    cont["ROT"] = cont["ANO"].astype(str) + "-SE" + cont["SEMANA"].astype(str).str.zfill(2)
-    cont["MM4"] = cont["CASOS"].rolling(4, min_periods=1).mean()
-    fig = go.Figure()
-    fig.add_trace(go.Bar(x=cont["ROT"], y=cont["CASOS"], name="Casos na semana", marker_color="#d6e6fb",
-                         hovertemplate="%{x}: %{y} casos<extra></extra>"))
-    fig.add_trace(go.Scatter(x=cont["ROT"], y=cont["MM4"], name="Média móvel de 4 semanas", mode="lines",
-                             line=dict(color=cor, width=2), hovertemplate="Média móvel: %{y:.1f}<extra></extra>"))
-    ini = cont.loc[cont["SEMANA"] == 1, "ROT"]
-    fig.update_xaxes(tickmode="array", tickvals=list(ini), ticktext=[t[:4] for t in ini])
-    mostrar(layout(fig, f"Figura {n}.4. Série histórica de casos prováveis, {ano_ini} a {ano}", x="Ano", altura=340)
-            .update_layout(bargap=0))
+        # série contínua
+        cont = m.stack().rename("CASOS").reset_index()
+        cont = cont[~((cont["ANO"] == ano) & (cont["SEMANA"] > se))]
+        cont = cont[(cont["SEMANA"] < 53) | (cont["CASOS"] > 0)]
+        cont["ROT"] = cont["ANO"].astype(str) + "-SE" + cont["SEMANA"].astype(str).str.zfill(2)
+        cont["MM4"] = cont["CASOS"].rolling(4, min_periods=1).mean()
+        fig = go.Figure()
+        fig.add_trace(go.Bar(x=cont["ROT"], y=cont["CASOS"], name="Casos na semana", marker_color="#d6e6fb",
+                             hovertemplate="%{x}: %{y} casos<extra></extra>"))
+        fig.add_trace(go.Scatter(x=cont["ROT"], y=cont["MM4"], name="Média móvel de 4 semanas", mode="lines",
+                                 line=dict(color=cor, width=2), hovertemplate="Média móvel: %{y:.1f}<extra></extra>"))
+        ini = cont.loc[cont["SEMANA"] == 1, "ROT"]
+        fig.update_xaxes(tickmode="array", tickvals=list(ini), ticktext=[t[:4] for t in ini])
+        mostrar(layout(fig, f"Figura {n}.4. Série histórica de casos prováveis, {ano_ini} a {ano}", x="Ano", altura=340)
+                .update_layout(bargap=0))
 
     c3, c4 = st.columns(2)
     with c3:  # pirâmide etária
@@ -870,14 +885,14 @@ for n, ag in enumerate(agravos, start=2):
 
     # mapa coroplético dos bairros no ano do boletim
     vb = bairro[(bairro["AGRAVO"] == ag) & (bairro["ANO"] == ano)].set_index("BAIRRO")["PROVAVEIS"]
-    if len(vb):
+    if len(vb) and vb.fillna(0).sum() > 0:
         PDF["mapas"][ag] = vb
         mapa_bairros(vb, f"Figura {n}.8. Distribuição espacial dos casos prováveis de {ag.lower()} por bairro, DS VII, {ano}", cor)
 
     # bairros (últimos 6 anos)
     bb = bairro[(bairro["AGRAVO"] == ag) & bairro["ANO"].between(max(ano_ini, ano - 5), ano)]
     tb = bb.pivot_table(index="BAIRRO", columns="ANO", values="PROVAVEIS", aggfunc="sum", dropna=False).fillna(0)
-    if len(tb):
+    if len(tb) and tb.to_numpy().sum() > 0:
         if ano in tb:
             tb = tb.loc[tb[ano].fillna(0).sort_values(ascending=False).index]
         tb.index = tb.index.map(nome_bairro)

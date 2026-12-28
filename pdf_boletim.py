@@ -283,49 +283,53 @@ def gerar_pdf(ctx: dict) -> bytes:
             p = _Pagina(pdf, ctx, pg_n)
             p.secao(f"{n}. {ag}", cor)
             p.paragrafo(ctx["textos"][ag])
-            if r["q3"] is not None:
-                canal = r["m_prov"].loc[r["anos_ref"]]
-                q1, med, q3 = canal.quantile(0.25), canal.median(), canal.quantile(0.75)
-                ax = p.eixo(0.28)
-                ax.fill_between(q1.index, q1.values, q3.values, color=cor, alpha=0.12, lw=0,
-                                label="Zona esperada (1º a 3º quartil)")
-                ax.plot(q3.index, q3.values, color="#c62828", lw=1, ls=":", label="Limite superior")
-                ax.plot(med.index, med.values, color="#666666", lw=1.1, ls="--", label="Mediana")
-                y = r["m_prov"].loc[ano, :se]
-                ax.plot(y.index, y.values, color=cor, lw=2, marker="o", ms=2.5, label=str(ano))
-                ax.set_title(f"Figura {n}.1. Diagrama de controle de {ag.lower()}, {ano} "
-                             f"(referência: {', '.join(map(str, r['anos_ref']))})")
-                ax.legend(loc="upper right", ncol=2)
+            sem_prov = r.get("sem_prov", False)
+            if not sem_prov:
+                if r["q3"] is not None:
+                    canal = r["m_prov"].loc[r["anos_ref"]]
+                    q1, med, q3 = canal.quantile(0.25), canal.median(), canal.quantile(0.75)
+                    ax = p.eixo(0.28)
+                    ax.fill_between(q1.index, q1.values, q3.values, color=cor, alpha=0.12, lw=0,
+                                    label="Zona esperada (1º a 3º quartil)")
+                    ax.plot(q3.index, q3.values, color="#c62828", lw=1, ls=":", label="Limite superior")
+                    ax.plot(med.index, med.values, color="#666666", lw=1.1, ls="--", label="Mediana")
+                    y = r["m_prov"].loc[ano, :se]
+                    ax.plot(y.index, y.values, color=cor, lw=2, marker="o", ms=2.5, label=str(ano))
+                    ax.set_title(f"Figura {n}.1. Diagrama de controle de {ag.lower()}, {ano} "
+                                 f"(referência: {', '.join(map(str, r['anos_ref']))})")
+                    ax.legend(loc="upper right", ncol=2)
+                    _estilo(ax)
+                ax = p.eixo(0.23)
+                for a in m.index:
+                    if a != ano:
+                        ax.plot(m.columns, m.loc[a].values, color="#bdbdbd", lw=0.8)
+                ax.plot([], [], color="#bdbdbd", lw=0.8, label="Anos anteriores")
+                y = m.loc[ano, :se]
+                ax.plot(y.index, y.values, color=cor, lw=2.2, label=str(ano))
+                ax.set_title(f"Figura {n}.2. {ano} comparado aos anos anteriores")
+                ax.legend(loc="upper right")
                 _estilo(ax)
-            ax = p.eixo(0.23)
-            for a in m.index:
-                if a != ano:
-                    ax.plot(m.columns, m.loc[a].values, color="#bdbdbd", lw=0.8)
-            ax.plot([], [], color="#bdbdbd", lw=0.8, label="Anos anteriores")
-            y = m.loc[ano, :se]
-            ax.plot(y.index, y.values, color=cor, lw=2.2, label=str(ano))
-            ax.set_title(f"Figura {n}.2. {ano} comparado aos anos anteriores")
-            ax.legend(loc="upper right")
-            _estilo(ax)
-            ax = p.eixo(min(0.22, p.y - 0.05))
-            serie = [(a, s, m.loc[a, s]) for a in m.index for s in m.columns
-                     if not (a == ano and s > se) and (s < 53 or m.loc[a, s] > 0)]
-            vals = [v for _, _, v in serie]
-            ax.bar(range(len(vals)), vals, width=1, color="#d6e6fb")
-            mm = [sum(vals[max(0, i - 3):i + 1]) / len(vals[max(0, i - 3):i + 1]) for i in range(len(vals))]
-            ax.plot(range(len(vals)), mm, color=cor, lw=1.4, label="Média móvel de 4 semanas")
-            ini = [i for i, (_, s, _) in enumerate(serie) if s == 1]
-            ax.set_xticks(ini)
-            ax.set_xticklabels([str(serie[i][0]) for i in ini])
-            ax.set_title(f"Figura {n}.3. Série histórica de casos prováveis, {ctx['ano_ini']} a {ano}")
-            ax.legend(loc="upper right")
-            _estilo(ax, x="Ano")
-            p.fechar()
+                ax = p.eixo(min(0.22, p.y - 0.05))
+                serie = [(a, s, m.loc[a, s]) for a in m.index for s in m.columns
+                         if not (a == ano and s > se) and (s < 53 or m.loc[a, s] > 0)]
+                vals = [v for _, _, v in serie]
+                ax.bar(range(len(vals)), vals, width=1, color="#d6e6fb")
+                mm = [sum(vals[max(0, i - 3):i + 1]) / len(vals[max(0, i - 3):i + 1]) for i in range(len(vals))]
+                ax.plot(range(len(vals)), mm, color=cor, lw=1.4, label="Média móvel de 4 semanas")
+                ini = [i for i, (_, s, _) in enumerate(serie) if s == 1]
+                ax.set_xticks(ini)
+                ax.set_xticklabels([str(serie[i][0]) for i in ini])
+                ax.set_title(f"Figura {n}.3. Série histórica de casos prováveis, {ctx['ano_ini']} a {ano}")
+                ax.legend(loc="upper right")
+                _estilo(ax, x="Ano")
 
-            # página B
-            pg_n += 1
-            p = _Pagina(pdf, ctx, pg_n)
-            p.secao(f"{n}. {ag} (continuação)", cor)
+                p.fechar()
+
+            # página B (sem casos prováveis: continua na mesma página, logo depois do texto)
+            if not sem_prov:
+                pg_n += 1
+                p = _Pagina(pdf, ctx, pg_n)
+                p.secao(f"{n}. {ag} (continuação)", cor)
             pv = ctx["piramides"].get(ag)
             if pv is not None and len(pv):
                 ax = p.eixo(0.30, larg=0.38, avancar=False)
@@ -345,7 +349,9 @@ def gerar_pdf(ctx: dict) -> bytes:
                 ax.grid(axis="x", color="#eeeeee")
             cls = ctx["classificacao"].get(ag)
             if cls is not None and len(cls):
-                ax = p.eixo(0.30, esq=0.56, larg=0.36, avancar=False)
+                com_piramide = pv is not None and len(pv)
+                ax = p.eixo(0.30, esq=0.56 if com_piramide else p.esq + 0.04, larg=0.36 if com_piramide else 0.5,
+                            avancar=False)
                 baixo = [0] * len(cls)
                 for nome, c in ctx["cores_classif"].items():
                     if nome in cls:
