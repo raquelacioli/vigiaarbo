@@ -283,7 +283,8 @@ def gerar_pdf(ctx: dict) -> bytes:
             p = _Pagina(pdf, ctx, pg_n)
             p.secao(f"{n}. {ag}", cor)
             p.paragrafo(ctx["textos"][ag])
-            sem_prov = r.get("sem_prov", False)
+            sem_prov = r.get("esconder", False)
+            rot = r.get("rotulo", "casos prováveis")
             if not sem_prov:
                 if r["q3"] is not None:
                     canal = r["m_prov"].loc[r["anos_ref"]]
@@ -295,7 +296,8 @@ def gerar_pdf(ctx: dict) -> bytes:
                     ax.plot(med.index, med.values, color="#666666", lw=1.1, ls="--", label="Mediana")
                     y = r["m_prov"].loc[ano, :se]
                     ax.plot(y.index, y.values, color=cor, lw=2, marker="o", ms=2.5, label=str(ano))
-                    ax.set_title(f"Figura {n}.1. Diagrama de controle de {ag.lower()}, {ano} "
+                    ax.set_title(f"Figura {n}.1. Diagrama de controle de {ag.lower()}"
+                                 f"{' (casos notificados)' if r.get('usa_notif') else ''}, {ano} "
                                  f"(referência: {', '.join(map(str, r['anos_ref']))})")
                     ax.legend(loc="upper right", ncol=2)
                     _estilo(ax)
@@ -319,7 +321,7 @@ def gerar_pdf(ctx: dict) -> bytes:
                 ini = [i for i, (_, s, _) in enumerate(serie) if s == 1]
                 ax.set_xticks(ini)
                 ax.set_xticklabels([str(serie[i][0]) for i in ini])
-                ax.set_title(f"Figura {n}.3. Série histórica de casos prováveis, {ctx['ano_ini']} a {ano}")
+                ax.set_title(f"Figura {n}.3. Série histórica de {rot}, {ctx['ano_ini']} a {ano}")
                 ax.legend(loc="upper right")
                 _estilo(ax, x="Ano")
 
@@ -377,7 +379,7 @@ def gerar_pdf(ctx: dict) -> bytes:
             if vb is not None and len(vb):
                 ax = p.eixo(min(0.40, p.y - 0.05), esq=p.esq, larg=0.5)
                 _mapa(ax, ctx["geojson"], ctx["nomes_poligono"], vb, cor,
-                      f"Figura {n}.7. Distribuição espacial dos casos prováveis de {ag.lower()} por bairro, "
+                      f"Figura {n}.7. Distribuição espacial dos {rot} de {ag.lower()} por bairro, "
                       f"DS VII, {ano}")
             p.fechar()
 
@@ -386,7 +388,7 @@ def gerar_pdf(ctx: dict) -> bytes:
                 pg_n += 1
                 p = _Pagina(pdf, ctx, pg_n)
                 p.secao(f"{n}. {ag} (continuação)", cor)
-                p.tabela(tb, f"Tabela {n}. Casos prováveis de {ag.lower()} por bairro de residência", larg_indice=0.24)
+                p.tabela(tb, f"Tabela {n}. {rot.capitalize()} de {ag.lower()} por bairro de residência", larg_indice=0.24)
                 p.fechar()
 
         # -------------------------------------------- notas técnicas

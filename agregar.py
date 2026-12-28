@@ -278,8 +278,10 @@ def agregar(df: pd.DataFrame) -> dict[str, pd.DataFrame]:
                     OBITOS=("OBITO", "sum"), OBITOS_INVESTIGACAO=("OBITO_INVEST", "sum"))
                .reset_index())
 
-    # Perfil dos casos prováveis por ano: faixa etária e sexo (sem local nem data)
-    perfil = p.groupby(["AGRAVO", "ANO", "FAIXA_ETARIA", "SEXO"]).size().rename("CASOS").reset_index()
+    # Perfil das notificações por ano: faixa etária e sexo (sem local nem data). PROVAVEL separa os casos
+    # prováveis; as notificações todas servem para agravos sem casos prováveis (ex.: zika toda descartada).
+    perfil = (d.groupby(["AGRAVO", "ANO", "FAIXA_ETARIA", "SEXO", "PROVAVEL"]).size().rename("CASOS")
+                .reset_index())
 
     # Encerramento das investigações por semana de notificação (todas as notificações)
     e = df.dropna(subset=["SE_NOTIFICACAO"]).copy()

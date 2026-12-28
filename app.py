@@ -360,7 +360,9 @@ def area_atualizacao():
                 return
         st.caption(f"A série guarda os {agr.ANOS_GUARDADOS} anos mais recentes. Envie só o banco do ano atual: "
                    "ele substitui o mesmo agravo e ano, e o ano mais antigo sai sozinho quando entra um ano novo.")
+        # A chave muda a cada atualização: assim a lista de arquivos enviados é limpa depois do Processar
         arquivos = st.file_uploader("Bancos do SINAN (.dbf, .xls, .xlsx, .ods) e/ou a cópia da série (.zip)",
+                                    key=f"envio_{st.session_state.get('versao_dados', 0)}",
                                     type=["dbf", "xls", "xlsx", "ods", "zip"], accept_multiple_files=True)
         if arquivos and st.button("Processar e atualizar o boletim", type="primary"):
             try:
@@ -411,6 +413,8 @@ def area_atualizacao():
                             nuvem = str(e)
                     st.session_state["nuvem_salvou"] = nuvem
                 st.session_state["ultima_atualizacao"] = (res, msgs, removidos)
+                # dados novos: a configuração do boletim (ano, agravos, semana...) volta ao padrão
+                st.session_state["versao_dados"] = st.session_state.get("versao_dados", 0) + 1
                 st.cache_data.clear()
                 st.rerun()
             except Exception as e:  # noqa: BLE001
@@ -450,9 +454,9 @@ if semana.empty:
 # Anos com banco enviado, por agravo. Só eles entram no boletim: um banco de 2023 traz alguns casos com início
 # dos sintomas em 2022 (ou antes), mas isso não é o ano de 2022 inteiro, e entraria quase zerado nos cálculos.
 if "ANO_BANCO" in semana:
-    BANCOS = set(zip(semana["AGRAVO"], semana["ANO_BANCO"].astype(int)))
+    BANCOS = {(str(a), int(y)) for a, y in zip(semana["AGRAVO"], semana["ANO_BANCO"]) if pd.notna(y)}
 else:  # dados antigos, sem ANO_BANCO: o ANO das tabelas de bairro é o ano do banco
-    BANCOS = set(zip(bairro["AGRAVO"], bairro["ANO"].astype(int)))
+    BANCOS = {(str(a), int(y)) for a, y in zip(bairro["AGRAVO"], bairro["ANO"]) if pd.notna(y)}
 semana = semana[[(a, int(y)) in BANCOS for a, y in zip(semana["AGRAVO"], semana["ANO"])]]
 encerr = encerr[[(a, int(y)) in BANCOS for a, y in zip(encerr["AGRAVO"], encerr["ANO"])]] if len(encerr) else encerr
 
@@ -501,11 +505,15 @@ def inicio_se(ano, se):
 with st.sidebar:
     st.markdown("### 🦟 VigiaArbo")
     st.header("Configurar o boletim")
+    v = st.session_state.get("versao_dados", 0)  # muda a cada atualização: os campos abaixo voltam ao padrão
     anos_disp = sorted({y for _, y in BANCOS})
-    ano = st.selectbox("Ano do boletim", anos_disp[::-1])
+    ano = int(st.selectbox("Ano do boletim", anos_disp[::-1], key=f"ano_{v}"))
     agravos_disp = [a for a in COR_AGRAVO if (a, ano) in BANCOS]
-    agravos = st.multiselect("Agravos", agravos_disp, default=agravos_disp,
+    agravos = st.multiselect("Agravos", agravos_disp, default=agravos_disp, key=f"agravos_{v}_{ano}",
                              help="Aparecem os agravos que têm banco enviado do ano escolhido.")
+    if not agravos and agravos_disp:  # nada marcado: mostra todos, em vez de deixar o boletim vazio
+        agravos = agravos_disp
+        st.caption("Nenhum agravo marcado: o boletim mostra todos.")
     ref_sem = semana[(semana["ANO"] == ano) & (semana["REFERENCIA"] == "Início dos sintomas")]
     se_max = int(ref_sem["SEMANA"].max()) if len(ref_sem) else 52
     se = st.slider("Dados até a semana epidemiológica", 1, 53, se_max)
@@ -520,7 +528,8 @@ with st.sidebar:
     st.caption("O botão para baixar o boletim em PDF fica no fim desta barra lateral.")
 
 if not agravos:
-    st.info("Escolha pelo menos um agravo na barra lateral.")
+    st.warning(f"Não há banco de dengue, chikungunya ou zika do ano {ano}. Escolha outro ano na barra lateral "
+               "ou envie o banco em 📥 Atualizar dados.")
     st.stop()
 
 base = semana[semana["REFERENCIA"] == referencia]
@@ -581,20 +590,27 @@ for ag in agravos:
     m_prov = matriz(provaveis, ag, anos_disp[0])
     m_not = matriz(base, ag, anos_disp[0])
     m_conf = matriz(base[base["CLASSIFICACAO"] == "Confirmado"], ag, anos_disp[0])
-    anos_ref = [a for a in sorted(anos_canal) if a in m_prov.index]
-    canal = m_prov.loc[anos_ref]
+    # Sem nenhum caso provável na série, mas com notificações (ex.: zika toda descartada): as análises usam os
+    # casos NOTIFICADOS, com isso dito nos títulos e no texto. Dengue e chikungunya seguem com os prováveis.
+    usa_notif = bool(m_prov.loc[ano_ini:ano].to_numpy().sum() == 0 and m_not.loc[ano_ini:ano].to_numpy().sum() > 0)
+    m_uso = m_not if usa_notif else m_prov
+    col_b = "NOTIFICADOS" if usa_notif else "PROVAVEIS"
+    anos_ref = [a for a in sorted(anos_canal) if a in m_uso.index]
+    canal = m_uso.loc[anos_ref]
     q3 = canal.quantile(0.75) if len(canal) >= 3 else None
-    cur = m_prov.loc[ano, :se]
+    cur = m_uso.loc[ano, :se]
     acima = [int(s) for s in cur.index if q3 is not None and cur[s] > q3[s] and cur[s] > 0]
-    b = bairro[(bairro["AGRAVO"] == ag) & (bairro["ANO"] == ano)].dropna(subset=["PROVAVEIS"])
-    top = b[b["PROVAVEIS"] > 0].sort_values("PROVAVEIS", ascending=False).head(3)
+    b = bairro[(bairro["AGRAVO"] == ag) & (bairro["ANO"] == ano)].dropna(subset=[col_b])
+    top = (b[b[col_b] > 0].sort_values(col_b, ascending=False).head(3)[["BAIRRO", col_b]]
+           .rename(columns={col_b: "PROVAVEIS"}))
     ind = indic[(indic["AGRAVO"] == ag) & (indic["ANO"] == ano)] if not indic.empty else pd.DataFrame()
 
     def g(c, ind=ind):
         return int(ind[c].sum()) if len(ind) and c in ind else 0
 
     res[ag] = dict(
-        m_prov=m_prov, notif=ate_se(m_not, ano), prov=ate_se(m_prov, ano), conf=ate_se(m_conf, ano),
+        m_prov=m_uso, usa_notif=usa_notif, col_b=col_b,
+        rotulo="casos notificados" if usa_notif else "casos prováveis", notif=ate_se(m_not, ano), prov=ate_se(m_prov, ano), conf=ate_se(m_conf, ano),
         prov_ant=ate_se(m_prov, ano - 1) if ano - 1 in m_prov.index else None, acima=acima, q3=q3, top=top,
         anos_ref=anos_ref,
         graves=g("GRAVES"),
@@ -730,9 +746,10 @@ for n, ag in enumerate(agravos, start=2):
     r = res[ag]
     cor = COR_AGRAVO[ag]
     m = r["m_prov"].loc[ano_ini:ano]
-    # Sem nenhum caso provável na série (ex.: todas as notificações de zika descartadas): os gráficos de casos
-    # prováveis ficariam zerados, então só aparecem o texto, a classificação e o encerramento.
-    sem_prov = r["sem_prov"] = bool(m.to_numpy().sum() == 0)
+    rot = r["rotulo"]
+    # Sem nenhum caso (nem notificação) na série: os gráficos ficariam zerados; só ficam texto, classificação
+    # e encerramento.
+    sem_prov = r["esconder"] = bool(m.to_numpy().sum() == 0)
     st.markdown(f'<div class="secao" style="border-color:{cor}">{n}. {ag}</div>', unsafe_allow_html=True)
 
     # texto automático
@@ -741,9 +758,12 @@ for n, ag in enumerate(agravos, start=2):
                f"residentes do Distrito Sanitário VII. <b>Não houve casos prováveis</b>: "
                + (f"todas as notificações foram descartadas. " if r["notif"] and r["desc"] == r["notif"] else
                   f"{fmt(r['desc'])} foram descartadas. "))
-        if sem_prov and len(m.index) > 1:
+        if r["usa_notif"] and len(m.index) > 1:
             txt += (f"Também não houve casos prováveis de {ag.lower()} nos demais anos da série "
                     f"({', '.join(str(x) for x in m.index if x != ano)}). ")
+        if r["usa_notif"]:
+            txt += ("<b>Por isso, as figuras e tabelas desta seção mostram os casos notificados</b> (todos "
+                    "descartados), para acompanhar a demanda de notificação. ")
     else:
         txt = (f"Em {ano}, até a SE {se}, foram notificados <b>{fmt(r['notif'])}</b> casos de {ag.lower()} entre "
                f"residentes do Distrito Sanitário VII, dos quais <b>{fmt(r['prov'])}</b> são casos prováveis "
@@ -753,12 +773,13 @@ for n, ag in enumerate(agravos, start=2):
         txt += (f"Em relação ao mesmo período de {ano - 1} ({fmt(r['prov_ant'])} casos prováveis), houve "
                 f"{'aumento' if v > 0 else 'redução'} de {abs(v):.0f}%. ")
     if r["q3"] is not None and not sem_prov:
-        txt += (f"No diagrama de controle, {len(r['acima'])} semana(s) ultrapassaram o limite superior "
+        txt += (f"No diagrama de controle{' dos casos notificados' if r['usa_notif'] else ''}, "
+                f"{len(r['acima'])} semana(s) ultrapassaram o limite superior "
                 f"(SE {', '.join(map(str, r['acima']))}). " if r["acima"] else
                 "No diagrama de controle, a curva permaneceu abaixo do limite superior em todas as semanas. ")
     if len(r["top"]):
         lista = ", ".join(f"{nome_bairro(b)} ({fmt(v)})" for b, v in zip(r["top"]["BAIRRO"], r["top"]["PROVAVEIS"]))
-        txt += f"Os bairros com mais casos prováveis no ano foram {lista}. "
+        txt += f"Os bairros com mais {rot} no ano foram {lista}. "
     if ag == "Dengue" and r["graves"]:
         txt += f"Foram registrados {fmt(r['graves'])} casos de dengue com sinais de alarme ou dengue grave. "
     st.markdown(f'<div class="texto">{txt}</div>', unsafe_allow_html=True)
@@ -785,7 +806,7 @@ for n, ag in enumerate(agravos, start=2):
         fig.add_trace(go.Scatter(x=y.index, y=y.values, mode="lines+markers", name=str(ano),
                                  line=dict(color=cor, width=2.6), marker=dict(size=6),
                                  hovertemplate=f"<b>{ano}: %{{y}}</b><extra></extra>"))
-        mostrar(layout(fig, f"Figura {n}.1. Diagrama de controle de {ag.lower()}, {ano} "
+        mostrar(layout(fig, f"Figura {n}.1. Diagrama de controle de {ag.lower()}{' (casos notificados)' if r['usa_notif'] else ''}, {ano} "
                             f"(referência: {', '.join(map(str, r['anos_ref']))})"))
     else:
         st.info("O diagrama de controle precisa de pelo menos 3 anos anteriores com banco enviado. "
@@ -828,12 +849,19 @@ for n, ag in enumerate(agravos, start=2):
                                  line=dict(color=cor, width=2), hovertemplate="Média móvel: %{y:.1f}<extra></extra>"))
         ini = cont.loc[cont["SEMANA"] == 1, "ROT"]
         fig.update_xaxes(tickmode="array", tickvals=list(ini), ticktext=[t[:4] for t in ini])
-        mostrar(layout(fig, f"Figura {n}.4. Série histórica de casos prováveis, {ano_ini} a {ano}", x="Ano", altura=340)
+        mostrar(layout(fig, f"Figura {n}.4. Série histórica de {rot}, {ano_ini} a {ano}", x="Ano", altura=340)
                 .update_layout(bargap=0))
 
     c3, c4 = st.columns(2)
     with c3:  # pirâmide etária
         p = perfil[(perfil["AGRAVO"] == ag) & (perfil["ANO"] == ano)] if not perfil.empty else pd.DataFrame()
+        if len(p) and "PROVAVEL" in p:  # NaN: dados de antes desta versão, que só tinham os prováveis
+            e_prov = p["PROVAVEL"].astype(str).isin(["True", "true", "1", "1.0", "nan", "<NA>", "None"])
+            p = p if r["usa_notif"] else p[e_prov]
+        elif r["usa_notif"]:
+            p = pd.DataFrame()
+            st.info(f"Para ver a faixa etária e o sexo dos casos notificados de {ag.lower()}, envie de novo o "
+                    f"banco de {ag.lower()} em 📥 Atualizar dados.")
         if len(p):
             pv = (p.pivot_table(index="FAIXA_ETARIA", columns="SEXO", values="CASOS", aggfunc="sum")
                   .reindex(FAIXAS).fillna(0))
@@ -848,7 +876,7 @@ for n, ag in enumerate(agravos, start=2):
             passo = passo_bonito(maior)
             lim = maior * 1.08
             fig.update_layout(barmode="relative", bargap=0.15)
-            fig = layout(fig, f"Figura {n}.5. Casos prováveis por faixa etária e sexo, {ano}",
+            fig = layout(fig, f"Figura {n}.5. {rot.capitalize()} por faixa etária e sexo, {ano}",
                          y="", x="Casos (faixa etária em anos)", altura=420, hover="y unified")
             k = int(maior // passo)
             marcas = [i * passo for i in range(-k, k + 1)]
@@ -884,21 +912,21 @@ for n, ag in enumerate(agravos, start=2):
                             f"por semana de notificação, {ano}", y="Notificações", altura=360))
 
     # mapa coroplético dos bairros no ano do boletim
-    vb = bairro[(bairro["AGRAVO"] == ag) & (bairro["ANO"] == ano)].set_index("BAIRRO")["PROVAVEIS"]
+    vb = bairro[(bairro["AGRAVO"] == ag) & (bairro["ANO"] == ano)].set_index("BAIRRO")[r["col_b"]]
     if len(vb) and vb.fillna(0).sum() > 0:
         PDF["mapas"][ag] = vb
-        mapa_bairros(vb, f"Figura {n}.8. Distribuição espacial dos casos prováveis de {ag.lower()} por bairro, DS VII, {ano}", cor)
+        mapa_bairros(vb, f"Figura {n}.8. Distribuição espacial dos {rot} de {ag.lower()} por bairro, DS VII, {ano}", cor)
 
     # bairros (últimos 6 anos)
     bb = bairro[(bairro["AGRAVO"] == ag) & bairro["ANO"].between(max(ano_ini, ano - 5), ano)]
-    tb = bb.pivot_table(index="BAIRRO", columns="ANO", values="PROVAVEIS", aggfunc="sum", dropna=False).fillna(0)
+    tb = bb.pivot_table(index="BAIRRO", columns="ANO", values=r["col_b"], aggfunc="sum", dropna=False).fillna(0)
     if len(tb) and tb.to_numpy().sum() > 0:
         if ano in tb:
             tb = tb.loc[tb[ano].fillna(0).sort_values(ascending=False).index]
         tb.index = tb.index.map(nome_bairro)
         PDF["tabelas_bairro"][ag] = tb.rename(columns=str).apply(
             lambda col: col.map(lambda v: fmt(0 if pd.isna(v) else v)))
-        st.markdown(f'<div class="subsecao">Tabela {n}. Casos prováveis de {ag.lower()} por bairro de residência</div>',
+        st.markdown(f'<div class="subsecao">Tabela {n}. {rot.capitalize()} de {ag.lower()} por bairro de residência</div>',
                     unsafe_allow_html=True)
         st.dataframe(tb.rename(columns=str).style.format(lambda v: fmt(0 if pd.isna(v) else v))
                      .background_gradient(cmap="Blues", axis=None), width="stretch")
